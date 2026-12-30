@@ -278,4 +278,34 @@ class GlobalAuditRegressionTest {
         assertThrows(IllegalArgumentException.class, () -> g.linkAllEdges(missingEndpoint));
         assertFalse(g.edges().contains(ac), "linkAllEdges must not partially mutate when a later edge lacks endpoints");
     }
+
+    @Test
+    void globalAttributeMapEntrySetFullContract() {
+        GlobalAttributeMap map = new GlobalAttributeMap();
+        map.put("a", AttributeValue.value(1));
+        map.put("b", AttributeValue.value(2));
+
+        Set<Map.Entry<String, AttributeValue>> entries = map.entrySet();
+        assertEquals(2, entries.size());
+        assertTrue(entries.contains(Map.entry("a", AttributeValue.value(1))));
+        assertFalse(entries.contains(Map.entry("a", AttributeValue.value(99))));
+        assertFalse(entries.contains("not-an-entry"));
+
+        assertTrue(entries.remove(Map.entry("a", AttributeValue.value(1))));
+        assertFalse(entries.remove(Map.entry("a", AttributeValue.value(1))));
+        assertEquals(1, map.size());
+
+        var it = entries.iterator();
+        assertTrue(it.hasNext());
+        Map.Entry<String, AttributeValue> remaining = it.next();
+        assertEquals("b", remaining.getKey());
+        assertEquals(AttributeValue.value(2), remaining.setValue(AttributeValue.value(20)));
+        assertEquals(AttributeValue.value(20), map.get("b"));
+        it.remove();
+        assertTrue(map.isEmpty());
+
+        map.put("c", AttributeValue.value("x"));
+        entries.clear();
+        assertTrue(map.isEmpty());
+    }
 }

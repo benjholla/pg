@@ -44,6 +44,10 @@ class ExporterAuditRegressionTest {
         assertEquals(ExportAttributeValue.ofBoolean(true), ExportAttributeValue.ofBoolean(true));
         assertEquals(ExportAttributeValue.ofDouble(3.14), ExportAttributeValue.ofDouble(3.14));
         assertNotEquals(ExportAttributeValue.ofInt(7), ExportAttributeValue.ofLong(7L));
+        assertEquals(bytesVal, bytesVal);
+        assertNotEquals(bytesVal, "not-an-export-value");
+        assertTrue(bytesVal.toString().contains("BYTE_ARRAY"));
+        assertTrue(ExportAttributeValue.ofString("hi").toString().contains("hi"));
     }
 
     @Test
@@ -55,6 +59,19 @@ class ExporterAuditRegressionTest {
         DgbExporter exporter = new DgbExporter();
         assertThrows(NullPointerException.class, () -> exporter.export(null, pathStr));
         assertThrows(NullPointerException.class, () -> exporter.export(emptyGraph(), null));
+
+        // Null nodes() / edges() iterables rejected
+        assertThrows(NullPointerException.class, () -> exporter.export(new ExportGraph() {
+            @Override
+            public Iterable<? extends ExportNode> nodes() {
+                return null;
+            }
+
+            @Override
+            public Iterable<? extends ExportEdge> edges() {
+                return Collections.emptyList();
+            }
+        }, pathStr));
 
         // Reserved node ID Integer.MIN_VALUE rejected before touching file
         ExportGraph reservedIdGraph = new ExportGraph() {
@@ -116,9 +133,159 @@ class ExporterAuditRegressionTest {
         };
         assertThrows(NullPointerException.class, () -> exporter.export(nullAttrValGraph, pathStr));
 
+        // Oversized string (> 1 MiB) rejected before touching file
+        final String oversizedStr = repeatChar('A', 1024 * 1024 + 1);
+        ExportGraph oversizedStrGraph = new ExportGraph() {
+            @Override
+            public Iterable<? extends ExportNode> nodes() {
+                return Collections.singletonList(new ExportNode() {
+                    @Override
+                    public int id() {
+                        return 1;
+                    }
+
+                    @Override
+                    public Iterable<String> tags() {
+                        return Collections.singletonList(oversizedStr);
+                    }
+
+                    @Override
+                    public Map<String, ExportAttributeValue> attributes() {
+                        return null;
+                    }
+                });
+            }
+
+            @Override
+            public Iterable<? extends ExportEdge> edges() {
+                return Collections.emptyList();
+            }
+        };
+        assertThrows(IllegalArgumentException.class, () -> exporter.export(oversizedStrGraph, pathStr));
+
+        // Oversized byte array (> 16 MiB) rejected before touching file
+        final byte[] oversizedBytes = new byte[16 * 1024 * 1024 + 1];
+        ExportGraph oversizedBytesGraph = new ExportGraph() {
+            @Override
+            public Iterable<? extends ExportNode> nodes() {
+                return Collections.singletonList(new ExportNode() {
+                    @Override
+                    public int id() {
+                        return 1;
+                    }
+
+                    @Override
+                    public Iterable<String> tags() {
+                        return null;
+                    }
+
+                    @Override
+                    public Map<String, ExportAttributeValue> attributes() {
+                        return Collections.singletonMap("blob", ExportAttributeValue.ofByteArray(oversizedBytes));
+                    }
+                });
+            }
+
+            @Override
+            public Iterable<? extends ExportEdge> edges() {
+                return Collections.emptyList();
+            }
+        };
+        assertThrows(IllegalArgumentException.class, () -> exporter.export(oversizedBytesGraph, pathStr));
+
         // Verify original file contents were never truncated
         byte[] content = Files.readAllBytes(existing);
         assertEquals("untouched", new String(content, StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void exporterWritesAllTypesNullMetadataAndNonCollectionIterables(@TempDir Path tempDir) throws IOException {
+        Path out = tempDir.resolve("all-types-exporter.dgb");
+        final Map<String, ExportAttributeValue> allAttrs = new LinkedHashMap<>();
+        allAttrs.put("s", ExportAttributeValue.ofString("val"));
+        allAttrs.put("bt", ExportAttributeValue.ofBoolean(true));
+        allAttrs.put("bf", ExportAttributeValue.ofBoolean(false));
+        allAttrs.put("i", ExportAttributeValue.ofInt(42));
+        allAttrs.put("l", ExportAttributeValue.ofLong(9999999999L));
+        allAttrs.put("d", ExportAttributeValue.ofDouble(1.25));
+        allAttrs.put("ba", ExportAttributeValue.ofByteArray(new byte[]{1, 2, 3}));
+
+        // Pure non-Collection Iterable for tags to exercise the loop fallback in countIterable
+        final Iterable<String> customTagIterable = () -> Collections.singletonList("CustomTag").iterator();
+
+        ExportNode n1 = new ExportNode() {
+            @Override
+            public int id() {
+                return 1;
+            }
+
+            @Override
+            public Iterable<String> tags() {
+                return customTagIterable;
+            }
+
+            @Override
+            public Map<String, ExportAttributeValue> attributes() {
+                return allAttrs;
+            }
+        };
+        ExportNode n2 = new ExportNode() {
+            @Override
+            public int id() {
+                return 2;
+            }
+
+            @Override
+            public Iterable<String> tags() {
+                return null;
+            }
+
+            @Override
+            public Map<String, ExportAttributeValue> attributes() {
+                return null;
+            }
+        };
+        ExportEdge e1 = new ExportEdge() {
+            @Override
+            public int id() {
+                return 10;
+            }
+
+            @Override
+            public int sourceId() {
+                return 1;
+            }
+
+            @Override
+            public int targetId() {
+                return 2;
+            }
+
+            @Override
+            public Iterable<String> tags() {
+                return null;
+            }
+
+            @Override
+            public Map<String, ExportAttributeValue> attributes() {
+                return null;
+            }
+        };
+
+        ExportGraph graph = new ExportGraph() {
+            @Override
+            public Iterable<? extends ExportNode> nodes() {
+                return java.util.Arrays.asList(n1, n2);
+            }
+
+            @Override
+            public Iterable<? extends ExportEdge> edges() {
+                return Collections.singletonList(e1);
+            }
+        };
+
+        new DgbExporter().export(graph, out.toString());
+        assertTrue(Files.size(out) > 22L);
     }
 
     @Test
@@ -128,6 +295,12 @@ class ExporterAuditRegressionTest {
         assertTrue(Files.exists(out));
         // Header (12) + dictSize (4) + footer (6) = 22 bytes
         assertEquals(22L, Files.size(out));
+    }
+
+    private static String repeatChar(char c, int count) {
+        char[] arr = new char[count];
+        java.util.Arrays.fill(arr, c);
+        return new String(arr);
     }
 
     private static ExportGraph emptyGraph() {

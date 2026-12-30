@@ -198,33 +198,48 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
     public EphemeralGraph createGraph(Node... nodes) {
         Objects.requireNonNull(nodes, "nodes cannot be null");
         for (Node n : nodes) { Objects.requireNonNull(n, "nodes elements cannot be null"); }
-        return new EphemeralGraph(this.universe, this.idGenerator, nodes);
+        EphemeralGraph sub = createEmptySubgraph();
+        for (Node n : nodes) {
+            sub.addNode(n);
+        }
+        return sub;
     }
 
     @Override
     public EphemeralGraph createGraph(NodeSet nodes) {
         Objects.requireNonNull(nodes, "nodes cannot be null");
-        return new EphemeralGraph(this.universe, this.idGenerator, nodes);
+        EphemeralGraph sub = createEmptySubgraph();
+        sub.addAllNodes(nodes);
+        return sub;
     }
 
     @Override
     public EphemeralGraph createGraph(Edge... edges) {
         Objects.requireNonNull(edges, "edges cannot be null");
         for (Edge e : edges) { Objects.requireNonNull(e, "edges elements cannot be null"); }
-        return new EphemeralGraph(this.universe, this.idGenerator, edges);
+        EphemeralGraph sub = createEmptySubgraph();
+        for (Edge e : edges) {
+            sub.addEdge(e);
+        }
+        return sub;
     }
 
     @Override
     public EphemeralGraph createGraph(EdgeSet edges) {
         Objects.requireNonNull(edges, "edges cannot be null");
-        return new EphemeralGraph(this.universe, this.idGenerator, edges);
+        EphemeralGraph sub = createEmptySubgraph();
+        sub.addAllEdges(edges);
+        return sub;
     }
 
     @Override
     public EphemeralGraph createGraph(NodeSet nodes, EdgeSet edges) {
         Objects.requireNonNull(nodes, "nodes cannot be null");
         Objects.requireNonNull(edges, "edges cannot be null");
-        return new EphemeralGraph(this.universe, this.idGenerator, nodes, edges);
+        EphemeralGraph sub = createEmptySubgraph();
+        sub.addAllNodes(nodes);
+        sub.addAllEdges(edges);
+        return sub;
     }
 
     @Override
@@ -408,59 +423,6 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
 
     public EphemeralFactory factory() {
         return this;
-    }
-
-    /**
-     * Constructs a new graph of the given nodes
-     */
-    private EphemeralGraph(Universe universe, EphemeralIdGenerator idGenerator, Node... nodes) {
-        this(universe, idGenerator, requireNonNullArray(nodes, "nodes cannot be null").length, 0L);
-        for (Node n : nodes) { Objects.requireNonNull(n, "nodes elements cannot be null"); }
-        for (Node node : nodes) {
-            addNode(node);
-        }
-    }
-
-    /**
-     * Constructs a new graph of the given nodes
-     */
-    private EphemeralGraph(Universe universe, EphemeralIdGenerator idGenerator, NodeSet nodes) {
-        this(universe, idGenerator);
-        Objects.requireNonNull(nodes, "nodes cannot be null");
-        addAllNodes(nodes);
-    }
-
-    /**
-     * Constructs a new graph of the given edges and respective edge nodes
-     */
-    private EphemeralGraph(Universe universe, EphemeralIdGenerator idGenerator, Edge... edges) {
-        this(universe, idGenerator, (long) requireNonNullArray(edges, "edges cannot be null").length * 2L, edges.length);
-        for (Edge e : edges) { Objects.requireNonNull(e, "edges elements cannot be null"); }
-        for (Edge edge : edges) {
-            addEdge(edge);
-        }
-    }
-
-    /**
-     * Constructs a new graph of the given edges and respective edge nodes
-     */
-    private EphemeralGraph(Universe universe, EphemeralIdGenerator idGenerator, EdgeSet edges) {
-        this(universe, idGenerator);
-        Objects.requireNonNull(edges, "edges cannot be null");
-        for (Edge edge : edges) {
-            addEdge(edge);
-        }
-    }
-
-    /**
-     * Constructs a new graph of the given edges and respective edge nodes
-     */
-    private EphemeralGraph(Universe universe, EphemeralIdGenerator idGenerator, NodeSet nodes, EdgeSet edges) {
-        this(universe, idGenerator);
-        Objects.requireNonNull(nodes, "nodes cannot be null");
-        Objects.requireNonNull(edges, "edges cannot be null");
-        addAllNodes(nodes);
-        addAllEdges(edges);
     }
 
     /**
@@ -1286,21 +1248,12 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
     }
 
     private EphemeralGraph createCopy() {
-        // 1. Copy the local topological deltas
-        EphemeralGraph copy = new EphemeralGraph(
-            this.universe,
-            this.idGenerator,
-            new EphemeralNodeSet(this.localNodes()),
-            new EphemeralEdgeSet(this.localEdges())
-        );
-
-        // 2. Clone the Tombstones
+        EphemeralGraph copy = new EphemeralGraph(this.universe, this.idGenerator);
         copy.tombstonedNodeIds.or(this.tombstonedNodeIds);
         copy.tombstonedEdgeIds.or(this.tombstonedEdgeIds);
-
-        // 3. Deep Copy Property Deltas
+        copy.addAllNodes(this.localNodes());
+        copy.addAllEdges(this.localEdges());
         copyPropertyDeltasTo(copy);
-
         return copy;
     }
 

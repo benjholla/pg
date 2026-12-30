@@ -24,6 +24,12 @@ class ApiAuditRegressionTest {
         private static final long serialVersionUID = 1L;
 
         @Override
+        public AttributeValue compute(String key,
+                java.util.function.BiFunction<? super String, ? super AttributeValue, ? extends AttributeValue> remappingFunction) {
+            return AttributeMap.super.compute(key, remappingFunction);
+        }
+
+        @Override
         public AttributeValue remove(Object key) {
             if (!containsKey(key)) {
                 throw new IllegalStateException("remove() must not be called for absent key in compute()");
