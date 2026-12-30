@@ -68,7 +68,7 @@ public class DirectGraphBufferTest {
             channel.write(buffer);
 
             // we also need to append magic footer so it doesn't fail on footer check
-            ByteBuffer footerBuffer = ByteBuffer.wrap(DirectGraphBufferWriter.MAGIC_FOOTER);
+            ByteBuffer footerBuffer = ByteBuffer.wrap(DirectGraphBufferWriter.magicFooter());
             channel.write(footerBuffer);
         }
 
@@ -171,7 +171,7 @@ public class DirectGraphBufferTest {
             buffer.flip();
             channel.write(buffer);
 
-            ByteBuffer footerBuffer = ByteBuffer.wrap(DirectGraphBufferWriter.MAGIC_FOOTER);
+            ByteBuffer footerBuffer = ByteBuffer.wrap(DirectGraphBufferWriter.magicFooter());
             channel.write(footerBuffer);
         }
 
@@ -210,7 +210,7 @@ public class DirectGraphBufferTest {
             buffer.flip();
             channel.write(buffer);
 
-            ByteBuffer footerBuffer = ByteBuffer.wrap(DirectGraphBufferWriter.MAGIC_FOOTER);
+            ByteBuffer footerBuffer = ByteBuffer.wrap(DirectGraphBufferWriter.magicFooter());
             channel.write(footerBuffer);
         }
 
@@ -243,7 +243,7 @@ public class DirectGraphBufferTest {
             buffer.flip();
             channel.write(buffer);
 
-            ByteBuffer footerBuffer = ByteBuffer.wrap(DirectGraphBufferWriter.MAGIC_FOOTER);
+            ByteBuffer footerBuffer = ByteBuffer.wrap(DirectGraphBufferWriter.magicFooter());
             channel.write(footerBuffer);
         }
 
@@ -279,7 +279,7 @@ public class DirectGraphBufferTest {
             buffer.flip();
             channel.write(buffer);
 
-            ByteBuffer footerBuffer = ByteBuffer.wrap(DirectGraphBufferWriter.MAGIC_FOOTER);
+            ByteBuffer footerBuffer = ByteBuffer.wrap(DirectGraphBufferWriter.magicFooter());
             channel.write(footerBuffer);
         }
 
@@ -320,7 +320,7 @@ public class DirectGraphBufferTest {
             buffer.flip();
             channel.write(buffer);
 
-            ByteBuffer footerBuffer = ByteBuffer.wrap(DirectGraphBufferWriter.MAGIC_FOOTER);
+            ByteBuffer footerBuffer = ByteBuffer.wrap(DirectGraphBufferWriter.magicFooter());
             channel.write(footerBuffer);
         }
 
@@ -360,7 +360,7 @@ public class DirectGraphBufferTest {
             buffer.flip();
             channel.write(buffer);
 
-            ByteBuffer footerBuffer = ByteBuffer.wrap(DirectGraphBufferWriter.MAGIC_FOOTER);
+            ByteBuffer footerBuffer = ByteBuffer.wrap(DirectGraphBufferWriter.magicFooter());
             channel.write(footerBuffer);
         }
 
@@ -401,7 +401,7 @@ public class DirectGraphBufferTest {
             buffer.flip();
             channel.write(buffer);
 
-            ByteBuffer footerBuffer = ByteBuffer.wrap(DirectGraphBufferWriter.MAGIC_FOOTER);
+            ByteBuffer footerBuffer = ByteBuffer.wrap(DirectGraphBufferWriter.magicFooter());
             channel.write(footerBuffer);
         }
 
@@ -446,7 +446,7 @@ public class DirectGraphBufferTest {
             buffer.flip();
             channel.write(buffer);
 
-            ByteBuffer footerBuffer = ByteBuffer.wrap(DirectGraphBufferWriter.MAGIC_FOOTER);
+            ByteBuffer footerBuffer = ByteBuffer.wrap(DirectGraphBufferWriter.magicFooter());
             channel.write(footerBuffer);
         }
 

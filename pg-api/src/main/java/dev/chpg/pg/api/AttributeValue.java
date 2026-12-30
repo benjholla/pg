@@ -170,7 +170,16 @@ public sealed interface AttributeValue permits
      *
      * @param value the underlying string
      */
-    record StringValue(String value) implements AttributeValue {}
+    record StringValue(String value) implements AttributeValue {
+        /**
+         * Constructs a new StringValue, rejecting null strings.
+         *
+         * @param value the underlying string
+         */
+        public StringValue {
+            java.util.Objects.requireNonNull(value, "value cannot be null");
+        }
+    }
 
     // 2. Primitives
     /**

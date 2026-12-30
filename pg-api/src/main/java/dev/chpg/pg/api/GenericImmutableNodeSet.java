@@ -49,16 +49,18 @@ public final class GenericImmutableNodeSet extends AbstractSet<Node> implements 
         return this;
     }
     @Override
-public boolean isMaterialized() {
+    public boolean isMaterialized() {
         return true;
     }
 
+    @Override
     public int size() {
         return elements.size();
     }
 
     @Override
     public boolean contains(Object o) {
+        if (o == null) { return false; }
         return elements.contains(o);
     }
 
@@ -85,7 +87,7 @@ public boolean isMaterialized() {
                 intersected.add(n);
             }
         }
-        return intersected.isEmpty() ? NodeSet.empty() : new GenericImmutableNodeSet(Collections.unmodifiableSet(intersected));
+        return intersected.isEmpty() ? NodeSet.empty() : new GenericImmutableNodeSet(intersected);
     }
 
     @Override
@@ -100,7 +102,7 @@ public boolean isMaterialized() {
                 differenced.add(n);
             }
         }
-        return differenced.isEmpty() ? NodeSet.empty() : new GenericImmutableNodeSet(Collections.unmodifiableSet(differenced));
+        return differenced.isEmpty() ? NodeSet.empty() : new GenericImmutableNodeSet(differenced);
     }
 
     @Override
@@ -112,7 +114,7 @@ public boolean isMaterialized() {
         Set<Node> unioned = new HashSet<>((int) ((elements.size() + other.size()) / 0.75f) + 1);
         unioned.addAll(elements);
         unioned.addAll(other);
-        return new GenericImmutableNodeSet(Collections.unmodifiableSet(unioned));
+        return new GenericImmutableNodeSet(unioned);
     }
 
     @Override
@@ -132,5 +134,40 @@ public boolean isMaterialized() {
             result[i++] = node.id();
         }
         return result;
+    }
+
+    @Override
+    public boolean add(Node e) {
+        throw new UnsupportedOperationException("GenericImmutableNodeSet is immutable.");
+    }
+
+    @Override
+    public boolean remove(Object o) {
+        throw new UnsupportedOperationException("GenericImmutableNodeSet is immutable.");
+    }
+
+    @Override
+    public boolean addAll(Collection<? extends Node> c) {
+        throw new UnsupportedOperationException("GenericImmutableNodeSet is immutable.");
+    }
+
+    @Override
+    public boolean removeAll(Collection<?> c) {
+        throw new UnsupportedOperationException("GenericImmutableNodeSet is immutable.");
+    }
+
+    @Override
+    public boolean retainAll(Collection<?> c) {
+        throw new UnsupportedOperationException("GenericImmutableNodeSet is immutable.");
+    }
+
+    @Override
+    public boolean removeIf(java.util.function.Predicate<? super Node> filter) {
+        throw new UnsupportedOperationException("GenericImmutableNodeSet is immutable.");
+    }
+
+    @Override
+    public void clear() {
+        throw new UnsupportedOperationException("GenericImmutableNodeSet is immutable.");
     }
 }

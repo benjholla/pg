@@ -43,11 +43,16 @@ public final class UniverseImmutableEdgeSet implements EdgeSet, UniverseView {
      * @throws IllegalArgumentException if the delegate is not a UniverseView
      */
     public UniverseImmutableEdgeSet(EdgeSet edges) {
-        this.edges = Objects.requireNonNull(edges, "EdgeSet cannot be null");
-        if (!(edges instanceof UniverseView)) {
+        Objects.requireNonNull(edges, "EdgeSet cannot be null");
+        if (!(edges instanceof UniverseView view)) {
             throw new IllegalArgumentException("Delegate EdgeSet must implement UniverseView to belong to a Universe.");
         }
-        this.universe = ((UniverseView) edges).universe();
+        this.universe = view.universe();
+        if (edges instanceof UniverseEdgeSet ues) {
+            this.edges = new UniverseEdgeSet(this.universe, ues.copyActiveBits());
+        } else {
+            this.edges = edges;
+        }
     }
 
     @Override

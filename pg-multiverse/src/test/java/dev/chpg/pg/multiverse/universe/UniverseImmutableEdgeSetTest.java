@@ -28,6 +28,8 @@ public class UniverseImmutableEdgeSetTest {
         universe.promote(eg);
 
         UniverseEdgeSet internalSet = new UniverseEdgeSet(universe, new BitSet());
+        UniverseEdge e1 = new UniverseEdge(universe, 1);
+        internalSet.add(e1);
         UniverseImmutableEdgeSet set = new UniverseImmutableEdgeSet(internalSet);
 
         EphemeralGraph eg2 = new EphemeralGraph(universe);
@@ -43,10 +45,11 @@ public class UniverseImmutableEdgeSetTest {
         assertThrows(UnsupportedOperationException.class, () -> set.retainAll(Collections.singletonList(e)));
         assertThrows(UnsupportedOperationException.class, () -> set.removeIf(x -> true));
 
-        // Testing iterator remove
-        UniverseEdge e1 = new UniverseEdge(universe, 1);
-        internalSet.add(e1); // modify backing set to test iterator behavior
+        // Modifying original backing set must not affect the immutable snapshot
+        internalSet.clear();
+        assertEquals(1, set.size());
 
+        // Testing iterator remove
         assertThrows(UnsupportedOperationException.class, () -> {
             var it = set.iterator();
             it.next();

@@ -2,38 +2,46 @@
 
 ## Overview
 
-In the `pg-multiverse` module, an `EphemeralGraph` acts as a high-speed, isolated transaction scratchpad on top of a baseline `Universe`. To provide mathematical isolation without sacrificing performance, the engine uses **Shadow Elements** (`ShadowNode` and `ShadowEdge`).
+In `pg-multiverse`, an `EphemeralGraph` layers uncommitted mutations on top of a baseline `Universe`. To prevent mutations made inside a transaction from leaking directly into the `Universe` before `promote()`, baseline elements accessed through an `EphemeralGraph` are wrapped in **Shadow Elements** (`ShadowNode` and `ShadowEdge`).
 
-Shadow elements are read-optimized proxies that wrap baseline universe elements. They provide a transactional view of the universe state seamlessly combined with any uncommitted local mutations.
+Shadow elements are lightweight transactional proxies that combine committed `Universe` state with the enclosing `EphemeralGraph`'s uncommitted delta buffers.
 
-## 1. Zero-Copy Isolation
+## 1. Zero-Copy Wrapping & Identity
 
-When a baseline universe node or edge is added to an `EphemeralGraph`, it is not cloned. Instead, the engine creates a `ShadowNode` or `ShadowEdge`.
+When a baseline `UniverseNode` or `UniverseEdge` is read or queried through an `EphemeralGraph`, the engine wraps it in a `ShadowNode` or `ShadowEdge`:
 
-*   **Memory Efficiency:** A shadow element is extremely lightweight. It strictly holds two references: the `EphemeralGraph` transaction context and the backing `UniverseNode` (or `UniverseEdge`).
-*   **ID Parity:** Shadow elements inherit the ID of their backing baseline element. A `ShadowNode` returns the exact positive array index of its backing `UniverseNode`, allowing it to perfectly interoperate with high-speed array lookups in the baseline graph.
+* **Minimal Footprint:** Each shadow element holds only two references: the owning `EphemeralGraph` transaction and its backing `UniverseNode` (or `UniverseEdge`).
+* **ID Parity & Symmetric Equality:** A `ShadowNode` returns the exact positive `int id()` of its backing `UniverseNode` (and `ShadowEdge` returns its backing `UniverseEdge`'s positive ID). `equals()` and `hashCode()` are symmetric between `UniverseNode`/`ShadowNode` and `UniverseEdge`/`ShadowEdge` based on type family and primitive ID, while graph/set boundaries enforce `Universe` and transaction ownership.
 
-## 2. Transactional Interception
-
-The primary responsibility of a shadow element is to intercept mutations (tags and attributes) and route them to the transaction logs in the `EphemeralGraph`.
+## 2. Transactional Property Interception
 
 ### Tags (`ShadowTagSet`)
-When a tag is added to a `ShadowNode`, the `ShadowTagSet` records the mutation in a local transaction buffer (`pendingNodeTags`). When checking for existence, it first checks the local buffer and then falls back to the backing universe node's tags. Removal drops a tombstone to mask the baseline tag.
+
+`ShadowTagSet` intercepts all `TagSet` reads and writes for a shadowed element:
+
+* **Reads (`contains`, `size`, `iterator`):** Merges the backing `Universe` tag set with the transaction's pending tag additions while subtracting the transaction's tag tombstones.
+* **Writes (`add`, `addAll`):** Validates non-null tags, clears any matching tombstone, and buffers the tag in the transaction's pending-additions map. Returns `true` only if the tag was not already effectively present.
+* **Deletes (`remove`, `clear`, `iterator().remove()`, `retainAll`, `removeIf`):** Removes any pending addition and, if the tag exists in the backing `Universe`, records a tombstone so the tag is masked within this transaction without mutating the `Universe`.
 
 ### Attributes (`ShadowAttributeMap`)
-Similarly, `ShadowAttributeMap` intercepts key-value properties.
-1.  **Reads (`get`):** The map first checks the tombstone log to see if the property was explicitly deleted in the current transaction. Next, it checks the pending overwrite log. Finally, if no local mutation exists, it delegates the read to the backing baseline `UniverseNode`.
-2.  **Writes (`put`):** The map clears any existing tombstone for the key and buffers the new value in the pending overwrite log.
-3.  **Deletes (`remove`):** The map removes the value from the pending log and, if it exists in the backing universe, drops a tombstone to mask it from future reads in this transaction.
 
-To ensure transactional safety, `ShadowAttributeMap` explicitly overrides bulk map operations (like `compute`, `merge`, and `replaceAll`) to delegate to the `AttributeMap` default implementations, strictly bypassing unsafe abstract map backends that could evade the ephemeral transaction log.
+`ShadowAttributeMap` intercepts all `AttributeMap` operations:
+
+* **Reads (`get`, `containsKey`, `size`, `entrySet`):** Checks the tombstone log first, then pending overwrites, and finally falls back to the backing `Universe` attribute map.
+* **Writes (`put`, `putAll`, `putIfAbsent`, `replace`, `Entry.setValue`):** Rejects `null` keys and values, computes the effective previous value (returning `null` if the key was previously tombstoned), clears any tombstone, and records the new value in the pending-writes map.
+* **Deletes (`remove`, `clear`, `keySet().remove`, `entrySet().remove`):** Computes the effective previous value, removes any pending write, and records a tombstone if the key exists in the backing `Universe`.
+* **Default Bulk Ops:** Delegates `compute`, `computeIfAbsent`, `computeIfPresent`, `merge`, and `replaceAll` through `AttributeMap`'s default implementations so every mutation passes through transactional `put`/`remove`.
 
 ## 3. Shadow Sets and Iterators
 
 ### `ShadowNodeSet` and `ShadowEdgeSet`
-These are read-only composite sets that project a hybrid view of baseline elements mixed with uncommitted transaction state.
-*   **Algebraic Semantics:** They enforce a strict whitelist for set algebra operations, ensuring fast, O(1) existence checks where possible.
-*   **Immutability:** Bulk mutation methods (`add`, `addAll`, `removeAll`) on shadow sets intentionally throw `UnsupportedOperationException`, directing users to route topology modifications through the `EphemeralGraph` API directly.
+
+Composite read-only `NodeSet` / `EdgeSet` views that merge a `Universe`-backed baseline set with an `EphemeralGraph`'s local additions and tombstones:
+
+* **Exact Membership:** `contains(Object)` checks tombstones, local ephemeral elements, and—for `UniverseNode`/`ShadowNode` (or `UniverseEdge`/`ShadowEdge`) belonging to the same `Universe`—verifies membership against the underlying `backingSet` (not merely global `Universe` existence), so filtered/subset views remain exact.
+* **Unmodifiable Contract:** Mutating methods (`add`, `remove`, `addAll`, `retainAll`, `removeAll`, `removeIf`, `clear`) throw `UnsupportedOperationException`; topology changes must go through `EphemeralGraph`.
+* **Set Algebra Firewall:** `union`, `intersect`, and `difference` validate compatible element/set types and `Universe` ownership, rejecting foreign engines and foreign universes with `IllegalArgumentException`.
 
 ### `ShadowNodeIterator` and `ShadowEdgeIterator`
-These iterators wrap standard universe element iterators. As they traverse the underlying baseline data structures, they lazily construct and yield `ShadowNode` or `ShadowEdge` proxies, ensuring that downstream computations remain safely within the transaction context without paying the upfront cost of wrapping the entire set.
+
+Lazy iterators that traverse the backing `Universe` elements, skip tombstoned IDs, and wrap each yielded baseline element in a `ShadowNode` / `ShadowEdge` on demand before advancing to local ephemeral elements.

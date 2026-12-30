@@ -37,10 +37,11 @@ public final class ImmutableEmptyNodeSet extends AbstractSet<Node> implements No
         return this;
     }
     @Override
-public boolean isMaterialized() {
+    public boolean isMaterialized() {
         return true;
     }
 
+    @Override
     public int size() {
         return 0;
     }
@@ -58,6 +59,26 @@ public boolean isMaterialized() {
     @Override
     public Optional<Node> one() {
         return Optional.empty();
+    }
+
+    @Override
+    public NodeSet withAttribute(String attribute) {
+        return this;
+    }
+
+    @Override
+    public NodeSet withAttribute(String attribute, AttributeValue... values) {
+        return this;
+    }
+
+    @Override
+    public NodeSet withAnyTag(String... tags) {
+        return this;
+    }
+
+    @Override
+    public NodeSet withAllTags(String... tags) {
+        return this;
     }
 
     @Override
@@ -92,5 +113,40 @@ public boolean isMaterialized() {
     @Override
     public int[] toIdArray() {
         return new int[0];
+    }
+
+    @Override
+    public boolean add(Node e) {
+        throw new UnsupportedOperationException("ImmutableEmptyNodeSet is immutable.");
+    }
+
+    @Override
+    public boolean remove(Object o) {
+        throw new UnsupportedOperationException("ImmutableEmptyNodeSet is immutable.");
+    }
+
+    @Override
+    public boolean addAll(Collection<? extends Node> c) {
+        throw new UnsupportedOperationException("ImmutableEmptyNodeSet is immutable.");
+    }
+
+    @Override
+    public boolean removeAll(Collection<?> c) {
+        throw new UnsupportedOperationException("ImmutableEmptyNodeSet is immutable.");
+    }
+
+    @Override
+    public boolean retainAll(Collection<?> c) {
+        throw new UnsupportedOperationException("ImmutableEmptyNodeSet is immutable.");
+    }
+
+    @Override
+    public boolean removeIf(java.util.function.Predicate<? super Node> filter) {
+        throw new UnsupportedOperationException("ImmutableEmptyNodeSet is immutable.");
+    }
+
+    @Override
+    public void clear() {
+        throw new UnsupportedOperationException("ImmutableEmptyNodeSet is immutable.");
     }
 }

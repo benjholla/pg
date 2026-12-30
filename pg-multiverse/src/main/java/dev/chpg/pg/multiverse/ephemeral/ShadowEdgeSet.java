@@ -2,7 +2,10 @@ package dev.chpg.pg.multiverse.ephemeral;
 
 import dev.chpg.pg.api.Edge;
 import dev.chpg.pg.api.EdgeSet;
+import dev.chpg.pg.multiverse.universe.UniverseEdge;
 import dev.chpg.pg.multiverse.universe.UniverseEdgeSet;
+import dev.chpg.pg.multiverse.universe.UniverseImmutableEdgeSet;
+import dev.chpg.pg.multiverse.universe.UniverseImmutableSingletonEdgeSet;
 
 import java.util.BitSet;
 import java.util.Collection;
@@ -37,9 +40,19 @@ public class ShadowEdgeSet implements EdgeSet {
      * @param localAdds the uncommitted ephemeral additions
      */
     public ShadowEdgeSet(EphemeralGraph context, EdgeSet backingSet, Set<Edge> localAdds) {
-        this.transactionContext = context;
-        this.backingSet = backingSet;
-        this.localAdds = localAdds;
+        this.transactionContext = Objects.requireNonNull(context, "Transaction context cannot be null");
+        this.backingSet = Objects.requireNonNull(backingSet, "Backing EdgeSet cannot be null");
+        this.localAdds = Objects.requireNonNull(localAdds, "Local additions cannot be null");
+    }
+
+    private UniverseEdgeSet toEffectiveUniverseSet(EdgeSet set, BitSet tombstones) {
+        BitSet bits = new BitSet();
+        for (int id : set.ids()) {
+            if (id > 0 && !tombstones.get(id)) {
+                bits.set(id);
+            }
+        }
+        return new UniverseEdgeSet(this.transactionContext.universe(), bits);
     }
 
     // --- The Strict Algebra Firewall ---
@@ -50,7 +63,10 @@ public class ShadowEdgeSet implements EdgeSet {
             if (shadow.transactionContext.universe() != this.transactionContext.universe()) {
                 throw new IllegalArgumentException("Cross-universe contamination: Shadow sets belong to different universes.");
             }
-            return shadow.backingSet;
+            if (shadow.transactionContext == this.transactionContext) {
+                return shadow.backingSet;
+            }
+            return toEffectiveUniverseSet(shadow.backingSet, shadow.transactionContext.getTombstonedEdgeIds());
         }
 
         if (other instanceof UniverseEdgeSet universeSet) {
@@ -60,12 +76,42 @@ public class ShadowEdgeSet implements EdgeSet {
             return universeSet;
         }
 
+        if (other instanceof UniverseImmutableEdgeSet universeImmutableSet) {
+            if (universeImmutableSet.universe() != this.transactionContext.universe()) {
+                throw new IllegalArgumentException("Cross-universe contamination: Universe sets do not match.");
+            }
+            return toEffectiveUniverseSet(universeImmutableSet, new BitSet());
+        }
+
+        if (other instanceof UniverseImmutableSingletonEdgeSet universeSingleton) {
+            if (universeSingleton.universe() != this.transactionContext.universe()) {
+                throw new IllegalArgumentException("Cross-universe contamination: Universe sets do not match.");
+            }
+            BitSet bits = new BitSet();
+            bits.set(universeSingleton.one().get().id());
+            return new UniverseEdgeSet(this.transactionContext.universe(), bits);
+        }
+
         if (other instanceof EphemeralEdgeSet ||
             other instanceof EphemeralImmutableEdgeSet ||
             other instanceof EphemeralImmutableSingletonEdgeSet ||
             other instanceof EphemeralUnmodifiableLiveEdgeSet ||
             other.isEmpty()) {
-            return new UniverseEdgeSet(this.transactionContext.universe(), new java.util.BitSet());
+            BitSet positiveBits = new BitSet();
+            for (Edge e : other) {
+                if (e instanceof UniverseEdge ue) {
+                    if (ue.universe() != this.transactionContext.universe()) {
+                        throw new IllegalArgumentException("Cross-universe contamination: Edge belongs to a different universe.");
+                    }
+                    positiveBits.set(ue.id());
+                } else if (e instanceof ShadowEdge se) {
+                    if (se.universe() != this.transactionContext.universe()) {
+                        throw new IllegalArgumentException("Cross-universe contamination: ShadowEdge belongs to a different universe.");
+                    }
+                    positiveBits.set(se.id());
+                }
+            }
+            return new UniverseEdgeSet(this.transactionContext.universe(), positiveBits);
         }
 
         // FAIL FAST: No more silent filtering or fallback arrays
@@ -74,16 +120,22 @@ public class ShadowEdgeSet implements EdgeSet {
         );
     }
 
-    // Add this helper method right below unwrapForAlgebra
     private Set<Edge> extractLocalDelta(Collection<? extends Edge> other) {
         if (other instanceof ShadowEdgeSet shadow) {
             return shadow.localAdds;
         }
-        if (other instanceof UniverseEdgeSet) {
+        if (other instanceof UniverseEdgeSet ||
+            other instanceof UniverseImmutableEdgeSet ||
+            other instanceof UniverseImmutableSingletonEdgeSet) {
             return Collections.emptySet(); // Core baselines have no local delta
         }
-        // If it survived unwrapForAlgebra, it is a valid, pure-local Ephemeral set
-        return new HashSet<>(other);
+        Set<Edge> locals = new HashSet<>();
+        for (Edge e : other) {
+            if (e.id() < 0) {
+                locals.add(e);
+            }
+        }
+        return locals;
     }
 
     @Override
@@ -195,13 +247,14 @@ public class ShadowEdgeSet implements EdgeSet {
         if (localAdds.contains(edge)) { return true; }
 
         if (edge.id() >= 0 && transactionContext.getTombstonedEdgeIds().get(edge.id())) {
-             return false;
+            return false;
         }
 
-        // Unwrap the ShadowEdge and query the Universe directly
-        // to bypass the UniverseEdgeSet's strict object equality checks.
         if (edge instanceof ShadowEdge se) {
-             return transactionContext.universe().hasEdge(se.id());
+            if (se.universe() != transactionContext.universe()) {
+                return false;
+            }
+            return backingSet.contains(se.backingEdge());
         }
 
         return backingSet.contains(edge);
@@ -209,6 +262,7 @@ public class ShadowEdgeSet implements EdgeSet {
 
     @Override
     public boolean containsAll(Collection<?> c) {
+        Objects.requireNonNull(c, "Collection cannot be null");
         for (Object o : c) {
             if (!contains(o)) { return false; }
         }
@@ -241,7 +295,7 @@ public class ShadowEdgeSet implements EdgeSet {
         for (Edge e : localAdds) {
             res.add(e.id());
         }
-        return res;
+        return Collections.unmodifiableSet(res);
     }
 
     @Override
@@ -251,7 +305,8 @@ public class ShadowEdgeSet implements EdgeSet {
 
     @Override
     public Optional<Edge> one() {
-        return iterator().hasNext() ? Optional.of(iterator().next()) : Optional.empty();
+        Iterator<Edge> it = iterator();
+        return it.hasNext() ? Optional.of(it.next()) : Optional.empty();
     }
 
     @Override
@@ -284,4 +339,46 @@ public class ShadowEdgeSet implements EdgeSet {
 
     @Override
     public <T> T[] toArray(T[] a) { return materialize().toArray(a); }
+
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) {
+            return true;
+        }
+        if (!(o instanceof Set<?> other)) {
+            return false;
+        }
+        if (this.size() != other.size()) {
+            return false;
+        }
+        try {
+            return containsAll(other);
+        } catch (ClassCastException | NullPointerException unused) {
+            return false;
+        }
+    }
+
+    @Override
+    public int hashCode() {
+        int h = 0;
+        for (Edge e : this) {
+            h += e.hashCode();
+        }
+        return h;
+    }
+
+    @Override
+    public String toString() {
+        StringBuilder sb = new StringBuilder("[");
+        boolean first = true;
+        for (Edge e : this) {
+            if (!first) {
+                sb.append(", ");
+            }
+            sb.append(e);
+            first = false;
+        }
+        sb.append("]");
+        return sb.toString();
+    }
 }

@@ -11,7 +11,7 @@ package dev.chpg.pg.api;
  * <p>
  * <b>Common usage patterns:</b>
  * <ul>
- * <li>Created via a {@link GraphFactory} and subsequently added to a {@link Graph}.</li>
+ * <li>Created via a {@link NodeFactory} and subsequently added to a {@link Graph}.</li>
  * <li>Decorated with boolean markers via its {@link TagSet} (e.g., {@code node.tags().add("Person")}).</li>
  * <li>Decorated with key-value data via its {@link AttributeMap} (e.g., {@code node.attributes().put("name", "Alice")}).</li>
  * </ul>

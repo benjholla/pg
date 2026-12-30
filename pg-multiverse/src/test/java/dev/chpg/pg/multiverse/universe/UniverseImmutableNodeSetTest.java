@@ -25,6 +25,8 @@ public class UniverseImmutableNodeSetTest {
         universe.promote(eg);
 
         UniverseNodeSet internalSet = new UniverseNodeSet(universe, new BitSet());
+        UniverseNode n1 = new UniverseNode(universe, 1);
+        internalSet.add(n1);
         UniverseImmutableNodeSet set = new UniverseImmutableNodeSet(internalSet);
 
         EphemeralGraph eg2 = new EphemeralGraph(universe);
@@ -38,10 +40,11 @@ public class UniverseImmutableNodeSetTest {
         assertThrows(UnsupportedOperationException.class, () -> set.retainAll(Collections.singletonList(n)));
         assertThrows(UnsupportedOperationException.class, () -> set.removeIf(x -> true));
 
-        // Testing iterator remove
-        UniverseNode n1 = new UniverseNode(universe, 1);
-        internalSet.add(n1); // modify backing set to test iterator behavior
+        // Modifying original backing set must not affect the immutable snapshot
+        internalSet.clear();
+        assertEquals(1, set.size());
 
+        // Testing iterator remove
         assertThrows(UnsupportedOperationException.class, () -> {
             var it = set.iterator();
             it.next();

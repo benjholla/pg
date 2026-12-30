@@ -49,8 +49,7 @@ tasks.register('benchmark', JavaExec) {
     description = 'Executes JMH benchmarks'
     classpath = sourceSets.benchmark.runtimeClasspath
     mainClass = 'dev.chpg.pg.evaluation.BenchmarkRunner'
-    // Ignore fail status for modules that do not contain a BenchmarkRunner class
-    ignoreExitValue = true
+    ignoreExitValue = false
     onlyIf {
         !sourceSets.benchmark.allJava.isEmpty()
     }
@@ -80,6 +79,5 @@ jacocoTestReport {
 }
 
 tasks.withType(Javadoc).configureEach {
-    options.addStringOption('Xdoclint:all', '-quiet')
-    options.addBooleanOption('Xdoclint:-missing', true)
+    options.addStringOption('Xdoclint:all,-missing', '-quiet')
 }

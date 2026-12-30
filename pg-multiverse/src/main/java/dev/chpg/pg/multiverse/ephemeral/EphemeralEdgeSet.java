@@ -53,11 +53,14 @@ public final class EphemeralEdgeSet implements EdgeSet {
         addAll(initialEdges);
     }
 
+    private boolean isValidEphemeralEdge(Edge edge) {
+        return (edge instanceof EphemeralEdge || edge instanceof ShadowEdge) && edge.id() < 0;
+    }
+
     private Edge validate(Edge edge) {
         Objects.requireNonNull(edge, "Edge cannot be null");
 
-        // Strict boundary: Only allow EphemeralEdge or Shadow wrappers.
-        if (!(edge instanceof EphemeralEdge) && !(edge.getClass().getSimpleName().contains("Shadow"))) {
+        if (!(edge instanceof EphemeralEdge) && !(edge instanceof ShadowEdge)) {
             throw new IllegalArgumentException(
                 "Cross-graph contamination: Expected EphemeralEdge or ShadowEdge, got " + edge.getClass().getSimpleName()
             );
@@ -71,6 +74,11 @@ public final class EphemeralEdgeSet implements EdgeSet {
         }
 
         return edge;
+    }
+
+    @Override
+    public EdgeSet materialize() {
+        return toImmutable();
     }
 
     @Override
@@ -146,7 +154,7 @@ public final class EphemeralEdgeSet implements EdgeSet {
         for (Edge edge : internalSet) {
             ids.add(edge.id());
         }
-        return ids;
+        return java.util.Collections.unmodifiableSet(ids);
     }
 
     @Override
@@ -166,22 +174,14 @@ public final class EphemeralEdgeSet implements EdgeSet {
 
     @Override
     public boolean contains(Object obj) {
-        if (!(obj instanceof Edge edge)) { return false; }
-        try {
-            return internalSet.contains(validate(edge));
-        } catch (IllegalArgumentException e) {
-            return false;
-        }
+        if (!(obj instanceof Edge edge) || !isValidEphemeralEdge(edge)) { return false; }
+        return internalSet.contains(edge);
     }
 
     @Override
     public boolean remove(Object obj) {
-        if (!(obj instanceof Edge edge)) { return false; }
-        try {
-            return internalSet.remove(validate(edge));
-        } catch (IllegalArgumentException e) {
-            return false;
-        }
+        if (!(obj instanceof Edge edge) || !isValidEphemeralEdge(edge)) { return false; }
+        return internalSet.remove(edge);
     }
 
     @Override
@@ -189,6 +189,7 @@ public final class EphemeralEdgeSet implements EdgeSet {
         return true;
     }
 
+    @Override
     public int size() {
         return internalSet.size();
     }

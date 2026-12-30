@@ -19,7 +19,7 @@ import java.util.Map;
  * <p>
  * <b>Important invariants:</b> The map strictly enforces null-safety. Null keys or values are not permitted. Values must conform to the permitted types defined by the sealed {@link AttributeValue} interface.
  * <p>
- * <b>Thread safety:</b> Thread safety guarantees depend on the backing graph implementation. Assume it is not safe for concurrent mutation unless explicitly documented by the backend (e.g., {@code EphemeralGraph}).
+ * <b>Thread safety:</b> Thread safety guarantees depend on the backing graph implementation. Assume it is not safe for concurrent mutation unless explicitly documented by the backend.
  * <p>
  * <b>Performance characteristics:</b> Standard implementations (like Ephemeral) use standard hash maps (O(1) access). The overloaded primitives methods auto-box values into {@link AttributeValue} records to satisfy the interface.
  */
@@ -256,7 +256,9 @@ public interface AttributeMap extends Map<String, AttributeValue> {
         AttributeValue newValue = remappingFunction.apply(key, oldValue);
 
         if (newValue == null) {
-            remove(key);
+            if (oldValue != null) {
+                remove(key);
+            }
             return null;
         } else {
             put(key, newValue);

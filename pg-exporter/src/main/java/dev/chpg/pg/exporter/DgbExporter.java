@@ -3,10 +3,12 @@ package dev.chpg.pg.exporter;
 import java.io.BufferedOutputStream;
 import java.io.DataOutputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.stream.StreamSupport;
+import java.util.Objects;
 
 /**
  * A utility for exporting an {@link ExportGraph} to the DirectGraphBuffer (.dgb) binary format.
@@ -21,6 +23,12 @@ import java.util.stream.StreamSupport;
  */
 public class DgbExporter {
 
+    private static final int MAGIC_HEADER = 0x44474201;
+    private static final int MAX_STRING_BYTES = 1024 * 1024;          // 1 MiB (matches pg-io reader limit)
+    private static final int MAX_BYTE_ARRAY_BYTES = 16 * 1024 * 1024; // 16 MiB (matches pg-io reader limit)
+    private static final int RESERVED_NODE_ID = Integer.MIN_VALUE;
+    private static final byte[] MAGIC_FOOTER = new byte[]{0x45, 0x4F, 0x46, 0x44, 0x47, 0x42};
+
     /**
      * Constructs a new {@code DgbExporter}.
      */
@@ -31,19 +39,39 @@ public class DgbExporter {
      *
      * @param graph      the graph to export
      * @param outputPath the path where the {@code .dgb} file should be written
-     * @throws Exception if an I/O error occurs during the export process
+     * @throws IOException if an I/O error occurs during the export process
+     * @throws NullPointerException if {@code graph}, {@code outputPath}, or any required element/tag/attribute entry is null
+     * @throws IllegalArgumentException if a node uses the reserved ID {@link Integer#MIN_VALUE}, or a string/byte[] exceeds format limits
      */
-    public void export(ExportGraph graph, String outputPath) throws Exception {
+    public void export(ExportGraph graph, String outputPath) throws IOException {
+        Objects.requireNonNull(graph, "graph cannot be null");
+        Objects.requireNonNull(outputPath, "outputPath cannot be null");
+
+        Iterable<? extends ExportNode> nodes = Objects.requireNonNull(graph.nodes(), "graph.nodes() cannot be null");
+        Iterable<? extends ExportEdge> edges = Objects.requireNonNull(graph.edges(), "graph.edges() cannot be null");
+
         Map<String, Integer> dictionary = new LinkedHashMap<>();
 
         // ==========================================
-        // PASS 1: COMPUTE DICTIONARY
+        // PASS 1: VALIDATE, COUNT & COMPUTE DICTIONARY (before opening/truncating outputPath)
         // ==========================================
-        for (ExportNode node : graph.nodes()) {
+        int nodeCount = 0;
+        for (ExportNode node : nodes) {
+            Objects.requireNonNull(node, "ExportNode cannot be null");
+            if (node.id() == RESERVED_NODE_ID) {
+                throw new IllegalArgumentException(
+                    "Node ID cannot be Integer.MIN_VALUE (reserved sentinel in .dgb format)."
+                );
+            }
             harvestStrings(node.tags(), node.attributes(), dictionary);
+            nodeCount++;
         }
-        for (ExportEdge edge : graph.edges()) {
+
+        int edgeCount = 0;
+        for (ExportEdge edge : edges) {
+            Objects.requireNonNull(edge, "ExportEdge cannot be null");
             harvestStrings(edge.tags(), edge.attributes(), dictionary);
+            edgeCount++;
         }
 
         // ==========================================
@@ -53,9 +81,7 @@ public class DgbExporter {
                 new BufferedOutputStream(new FileOutputStream(outputPath), 1024 * 1024))) { // 1MB Buffer
 
             // 1. Header
-            out.writeInt(0x44474201); // MAGIC_HEADER
-            int nodeCount = countIterable(graph.nodes());
-            int edgeCount = countIterable(graph.edges());
+            out.writeInt(MAGIC_HEADER);
             out.writeInt(nodeCount);
             out.writeInt(edgeCount);
 
@@ -68,14 +94,14 @@ public class DgbExporter {
             }
 
             // 3. Write Nodes
-            for (ExportNode node : graph.nodes()) {
+            for (ExportNode node : nodes) {
                 out.writeInt(node.id());
                 writeTags(node.tags(), dictionary, out);
                 writeAttributes(node.attributes(), dictionary, out);
             }
 
             // 4. Write Edges
-            for (ExportEdge edge : graph.edges()) {
+            for (ExportEdge edge : edges) {
                 out.writeInt(edge.id());
                 out.writeInt(edge.sourceId());
                 out.writeInt(edge.targetId());
@@ -84,35 +110,54 @@ public class DgbExporter {
             }
 
             // 5. Write Footer
-            out.write(new byte[]{0x45, 0x4F, 0x46, 0x44, 0x47, 0x42});
+            out.write(MAGIC_FOOTER);
         }
     }
 
-    // --- Helper Methods to keep the code clean ---
+    // --- Helper Methods ---
+
+    private void addDictionaryString(String str, Map<String, Integer> dict) {
+        Objects.requireNonNull(str, "Dictionary string (tag, attribute key, or string value) cannot be null");
+        if (!dict.containsKey(str)) {
+            int utf8Len = str.getBytes(StandardCharsets.UTF_8).length;
+            if (utf8Len > MAX_STRING_BYTES) {
+                throw new IllegalArgumentException(
+                    "String length " + utf8Len + " bytes exceeds the 1MB .dgb ceiling limit."
+                );
+            }
+            dict.put(str, dict.size());
+        }
+    }
 
     private void harvestStrings(Iterable<String> tags, Map<String, ExportAttributeValue> attributes,
                                 Map<String, Integer> dict) {
         if (tags != null) {
             for (String tag : tags) {
-                dict.putIfAbsent(tag, dict.size());
+                addDictionaryString(tag, dict);
             }
         }
         if (attributes != null) {
             for (Map.Entry<String, ExportAttributeValue> entry : attributes.entrySet()) {
-                String key = entry.getKey();
-                dict.putIfAbsent(key, dict.size());
+                String key = Objects.requireNonNull(entry.getKey(), "Attribute key cannot be null");
+                ExportAttributeValue val = Objects.requireNonNull(entry.getValue(), "Attribute value cannot be null for key: " + key);
+                addDictionaryString(key, dict);
 
-                // Only String values go into the dictionary pool
-                ExportAttributeValue val = entry.getValue();
-                if (val != null && val.getType() == ExportAttributeValue.Type.STRING) {
+                if (val.getType() == ExportAttributeValue.Type.STRING) {
                     String strVal = (String) val.getValue();
-                    dict.putIfAbsent(strVal, dict.size());
+                    addDictionaryString(strVal, dict);
+                } else if (val.getType() == ExportAttributeValue.Type.BYTE_ARRAY) {
+                    byte[] bytes = (byte[]) val.getValue();
+                    if (bytes.length > MAX_BYTE_ARRAY_BYTES) {
+                        throw new IllegalArgumentException(
+                            "Byte array length " + bytes.length + " bytes exceeds the 16MB .dgb ceiling limit for key: " + key
+                        );
+                    }
                 }
             }
         }
     }
 
-    private void writeTags(Iterable<String> tags, Map<String, Integer> dict, DataOutputStream out) throws Exception {
+    private void writeTags(Iterable<String> tags, Map<String, Integer> dict, DataOutputStream out) throws IOException {
         if (tags == null) {
             out.writeInt(0);
             return;
@@ -124,7 +169,7 @@ public class DgbExporter {
         }
     }
 
-    private void writeAttributes(Map<String, ExportAttributeValue> attributes, Map<String, Integer> dict, DataOutputStream out) throws Exception {
+    private void writeAttributes(Map<String, ExportAttributeValue> attributes, Map<String, Integer> dict, DataOutputStream out) throws IOException {
         if (attributes == null) {
             out.writeInt(0);
             return;
@@ -158,18 +203,23 @@ public class DgbExporter {
                     out.writeInt(bytes.length);
                     out.write(bytes);
                     break;
+                default:
+                    throw new IllegalArgumentException("Unsupported ExportAttributeValue type: " + val.getType());
             }
         }
     }
 
     private int countIterable(Iterable<?> it) {
-        if (it == null) { return 0; }
-        // This handles both the Collection optimization and the fallback loop
-        // automatically
-        // When you call it.spliterator(), Java is smart enough to check if the Iterable
-        // is actually a Collection. If it is, the resulting stream is automatically
-        // sized, and .count() will return the size in O(1) time without actually
-        // iterating.
-        return (int) StreamSupport.stream(it.spliterator(), false).count();
+        if (it == null) {
+            return 0;
+        }
+        if (it instanceof Collection) {
+            return ((Collection<?>) it).size();
+        }
+        int count = 0;
+        for (Object ignored : it) {
+            count++;
+        }
+        return count;
     }
 }

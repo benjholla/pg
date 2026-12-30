@@ -40,7 +40,7 @@ public final class GlobalImmutableSingletonEdgeSet extends AbstractSet<Edge> imp
         return this;
     }
     @Override
-public EdgeSet materialize() {
+    public EdgeSet materialize() {
         return this;
     }
 
@@ -49,6 +49,7 @@ public EdgeSet materialize() {
         return true;
     }
 
+    @Override
     public int size() {
         return 1;
     }
@@ -67,8 +68,6 @@ public EdgeSet materialize() {
     public Optional<Edge> one() {
         return Optional.of(element);
     }
-
-
 
     @Override
     public EdgeSet intersect(Collection<? extends Edge> other) {
@@ -94,7 +93,7 @@ public EdgeSet materialize() {
         GlobalEdgeSet result = new GlobalEdgeSet();
         result.add(element);
         for (Edge e : other) {
-            result.add((GlobalEdge) e);
+            result.add(e);
         }
         if (result.size() == 1) {
             return this;
@@ -112,5 +111,38 @@ public EdgeSet materialize() {
         return new int[]{element.id()};
     }
 
+    @Override
+    public boolean add(Edge e) {
+        throw new UnsupportedOperationException("GlobalImmutableSingletonEdgeSet is immutable.");
+    }
 
+    @Override
+    public boolean remove(Object o) {
+        throw new UnsupportedOperationException("GlobalImmutableSingletonEdgeSet is immutable.");
+    }
+
+    @Override
+    public boolean addAll(Collection<? extends Edge> c) {
+        throw new UnsupportedOperationException("GlobalImmutableSingletonEdgeSet is immutable.");
+    }
+
+    @Override
+    public boolean removeAll(Collection<?> c) {
+        throw new UnsupportedOperationException("GlobalImmutableSingletonEdgeSet is immutable.");
+    }
+
+    @Override
+    public boolean retainAll(Collection<?> c) {
+        throw new UnsupportedOperationException("GlobalImmutableSingletonEdgeSet is immutable.");
+    }
+
+    @Override
+    public boolean removeIf(java.util.function.Predicate<? super Edge> filter) {
+        throw new UnsupportedOperationException("GlobalImmutableSingletonEdgeSet is immutable.");
+    }
+
+    @Override
+    public void clear() {
+        throw new UnsupportedOperationException("GlobalImmutableSingletonEdgeSet is immutable.");
+    }
 }

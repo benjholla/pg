@@ -4,9 +4,11 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 
 import dev.chpg.pg.api.AttributeValue;
 import dev.chpg.pg.api.Edge;
@@ -32,8 +34,16 @@ public class DirectGraphBufferWriter {
     /** The magic header */
     public static final int MAGIC_HEADER = 0x44474201;
 
-    /** The magic footer */
-    public static final byte[] MAGIC_FOOTER = new byte[] {
+    /** Maximum UTF-8 byte length for a single dictionary string (1 MiB). */
+    public static final int MAX_STRING_BYTES = 1024 * 1024;
+
+    /** Maximum byte length for a single byte-array attribute (16 MiB). */
+    public static final int MAX_BYTE_ARRAY_BYTES = 16 * 1024 * 1024;
+
+    /** Minimum supported write/read buffer size in bytes. */
+    static final int MIN_BUFFER_SIZE = 12;
+
+    private static final byte[] MAGIC_FOOTER_BYTES = new byte[] {
         0x45, 0x4F, 0x46, 0x44, 0x47, 0x42
     };
 
@@ -45,6 +55,19 @@ public class DirectGraphBufferWriter {
     private static final byte TYPE_LONG = 3;
     private static final byte TYPE_DOUBLE = 4;
     private static final byte TYPE_BYTE_ARRAY = 5;
+
+    /**
+     * Returns a defensive copy of the 6-byte magic footer ({@code "EOFDGB"}).
+     *
+     * @return a fresh copy of the magic footer bytes
+     */
+    public static byte[] magicFooter() {
+        return MAGIC_FOOTER_BYTES.clone();
+    }
+
+    static boolean matchesMagicFooter(byte[] candidate) {
+        return Arrays.equals(MAGIC_FOOTER_BYTES, candidate);
+    }
 
     /**
      * Writes the given graph to the provided FileChannel using the default 8MB buffer size.
@@ -60,23 +83,34 @@ public class DirectGraphBufferWriter {
      * Writes the given graph to the provided FileChannel using the specified buffer size.
      * @param graph the graph to write
      * @param channel the file channel to write to
-     * @param bufferSize the size of the write buffer
+     * @param bufferSize the size of the write buffer (must be at least 12 bytes)
      * @throws IOException if an I/O error occurs
      */
     public static void write(Graph graph, FileChannel channel, int bufferSize) throws IOException {
+        Objects.requireNonNull(graph, "graph cannot be null");
+        Objects.requireNonNull(channel, "channel cannot be null");
+        if (bufferSize < MIN_BUFFER_SIZE) {
+            throw new IllegalArgumentException("bufferSize must be at least " + MIN_BUFFER_SIZE + " bytes: " + bufferSize);
+        }
+
+        Collection<? extends Node> nodes = graph.nodes();
+        Collection<? extends Edge> edges = graph.edges();
+
+        // 1. Pass 0: Harvesting & Pre-Validation (before truncating the output file)
+        Map<String, Integer> dictionary = new LinkedHashMap<>();
+        for (Node node : nodes) {
+            if (node.id() == IntIntMap.EMPTY) {
+                throw new IllegalArgumentException("Node ID cannot be Integer.MIN_VALUE (reserved sentinel).");
+            }
+        }
+        harvestStrings(nodes, dictionary);
+        harvestStrings(edges, dictionary);
+
         // Seize absolute control of the file pointer to prevent corruption.
         channel.truncate(0);
         channel.position(0);
 
         ByteBuffer buffer = ByteBuffer.allocate(bufferSize);
-
-        Collection<? extends Node> nodes = graph.nodes();
-        Collection<? extends Edge> edges = graph.edges();
-
-        // 1. Pass 0: Harvesting
-        Map<String, Integer> dictionary = new LinkedHashMap<>();
-        harvestStrings(nodes, dictionary);
-        harvestStrings(edges, dictionary);
 
         // 2. Write Header
         ensureSpace(12, channel, buffer);
@@ -104,8 +138,15 @@ public class DirectGraphBufferWriter {
             }
             for (Map.Entry<String, AttributeValue> entry : element.attributes().entrySet()) {
                 dictionary.putIfAbsent(entry.getKey(), dictionary.size());
-                if (entry.getValue() instanceof AttributeValue.StringValue sv) {
+                AttributeValue val = entry.getValue();
+                if (val instanceof AttributeValue.StringValue sv) {
                     dictionary.putIfAbsent(sv.value(), dictionary.size());
+                } else if (val instanceof AttributeValue.ByteArrayValue bav) {
+                    if (bav.value().length > MAX_BYTE_ARRAY_BYTES) {
+                        throw new IllegalArgumentException(
+                            "Byte array length " + bav.value().length + " exceeds the 16MB ceiling limit."
+                        );
+                    }
                 }
             }
         }
@@ -117,9 +158,14 @@ public class DirectGraphBufferWriter {
 
         for (String str : dictionary.keySet()) {
             byte[] strBytes = str.getBytes(StandardCharsets.UTF_8);
-            ensureSpace(4 + strBytes.length, channel, buffer);
+            if (strBytes.length > MAX_STRING_BYTES) {
+                throw new IllegalArgumentException(
+                    "Dictionary string length " + strBytes.length + " exceeds the 1MB ceiling limit."
+                );
+            }
+            ensureSpace(4, channel, buffer);
             buffer.putInt(strBytes.length);
-            buffer.put(strBytes);
+            writeByteArrayTieredStrategy(strBytes, channel, buffer);
         }
     }
 
@@ -188,6 +234,8 @@ public class DirectGraphBufferWriter {
                 buffer.putInt(data.length);
 
                 writeByteArrayTieredStrategy(data, channel, buffer);
+            } else {
+                throw new IllegalArgumentException("Unsupported AttributeValue type: " + (val == null ? "null" : val.getClass().getName()));
             }
         }
     }
@@ -198,7 +246,7 @@ public class DirectGraphBufferWriter {
      * Tier 1: Fits directly in the current chunk space. We write it into the buffer to be flushed later.
      * Tier 2: Does not fit in remaining space, but fits within the total buffer capacity. We flush the chunk and write it.
      * Tier 3: Massive payload exceeding buffer capacity completely. We flush the chunk, wrap the byte array,
-     *         and write it directly to the FileChannel, bypassing the 8MB buffer limit completely.
+     *         and write it directly to the FileChannel, bypassing the buffer limit completely.
      */
     private static void writeByteArrayTieredStrategy(byte[] data, FileChannel channel, ByteBuffer buffer) throws IOException {
         if (data.length <= buffer.remaining()) {
@@ -219,8 +267,8 @@ public class DirectGraphBufferWriter {
     }
 
     private static void writeFooter(FileChannel channel, ByteBuffer buffer) throws IOException {
-        ensureSpace(MAGIC_FOOTER.length, channel, buffer);
-        buffer.put(MAGIC_FOOTER);
+        ensureSpace(MAGIC_FOOTER_BYTES.length, channel, buffer);
+        buffer.put(MAGIC_FOOTER_BYTES);
         flushBuffer(channel, buffer);
     }
 

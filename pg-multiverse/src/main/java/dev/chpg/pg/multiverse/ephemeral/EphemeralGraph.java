@@ -1,23 +1,28 @@
 package dev.chpg.pg.multiverse.ephemeral;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.HashSet;
-import dev.chpg.pg.api.AttributeValue;
 
+import dev.chpg.pg.api.AttributeValue;
+import dev.chpg.pg.api.Direction;
 import dev.chpg.pg.api.Edge;
 import dev.chpg.pg.api.EdgeSet;
 import dev.chpg.pg.api.Graph;
-import dev.chpg.pg.api.Direction;
 import dev.chpg.pg.api.Node;
-
 import dev.chpg.pg.api.NodeSet;
 import dev.chpg.pg.multiverse.universe.Universe;
+import dev.chpg.pg.multiverse.universe.UniverseEdge;
+import dev.chpg.pg.multiverse.universe.UniverseEdgeSet;
+import dev.chpg.pg.multiverse.universe.UniverseNode;
+import dev.chpg.pg.multiverse.universe.UniverseNodeSet;
 import dev.chpg.pg.multiverse.universe.UniverseView;
 
 /**
@@ -33,8 +38,8 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
     private Map<Integer, EphemeralEdgeSet> inEdges;
     private Map<Integer, EphemeralEdgeSet> outEdges;
     private final EphemeralIdGenerator idGenerator;
-    private final java.util.BitSet tombstonedNodeIds = new java.util.BitSet();
-    private final java.util.BitSet tombstonedEdgeIds = new java.util.BitSet();
+    private final BitSet tombstonedNodeIds = new BitSet();
+    private final BitSet tombstonedEdgeIds = new BitSet();
 
     // The Delta Logs (Track pending property mutations for Universe elements)
     // Key = Universe ID
@@ -48,6 +53,14 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
     private final Map<Integer, Map<String, AttributeValue>> pendingEdgeAttributes;
     private final Map<Integer, Set<String>> removedEdgeAttributes;
 
+    private static <T> T[] requireNonNullArray(T[] array, String message) {
+        return Objects.requireNonNull(array, message);
+    }
+
+    private static int safeMapCapacity(long expectedEntries) {
+        long capacity = (long) Math.ceil(expectedEntries / 0.75d) + 1L;
+        return (int) Math.min(Math.max(capacity, 16L), 1L << 30);
+    }
 
     /**
      * Constructs a new empty graph
@@ -61,7 +74,7 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
      * Gets the mask of universe nodes that have been deleted in this transaction.
      * @return the tombstoned node IDs
      */
-    public java.util.BitSet getTombstonedNodeIds() {
+    public BitSet getTombstonedNodeIds() {
         return this.tombstonedNodeIds;
     }
 
@@ -69,28 +82,80 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
      * Gets the mask of universe edges that have been deleted in this transaction.
      * @return the tombstoned edge IDs
      */
-    public java.util.BitSet getTombstonedEdgeIds() {
+    public BitSet getTombstonedEdgeIds() {
         return this.tombstonedEdgeIds;
     }
 
+    /**
+     * Clears all local additions, tombstones, and pending property deltas.
+     * Invoked by {@link Universe#promote(EphemeralGraph)} after committing this transaction.
+     */
+    public void resetDeltas() {
+        this.nodes.clear();
+        this.edges.clear();
+        this.inEdges.clear();
+        this.outEdges.clear();
+        this.tombstonedNodeIds.clear();
+        this.tombstonedEdgeIds.clear();
+        clearPropertyDeltas();
+    }
+
+    private void clearEdgePropertyDeltas() {
+        this.pendingEdgeTags.clear();
+        this.removedEdgeTags.clear();
+        this.pendingEdgeAttributes.clear();
+        this.removedEdgeAttributes.clear();
+    }
+
+    private void clearPropertyDeltas() {
+        this.pendingNodeTags.clear();
+        this.removedNodeTags.clear();
+        this.pendingNodeAttributes.clear();
+        this.removedNodeAttributes.clear();
+        clearEdgePropertyDeltas();
+    }
+
+    private void copyPropertyDeltasTo(EphemeralGraph target) {
+        this.pendingNodeTags.forEach((id, tags) -> target.pendingNodeTags.put(id, new HashSet<>(tags)));
+        this.removedNodeTags.forEach((id, tags) -> target.removedNodeTags.put(id, new HashSet<>(tags)));
+        this.pendingNodeAttributes.forEach((id, attrs) -> target.pendingNodeAttributes.put(id, new HashMap<>(attrs)));
+        this.removedNodeAttributes.forEach((id, attrs) -> target.removedNodeAttributes.put(id, new HashSet<>(attrs)));
+
+        this.pendingEdgeTags.forEach((id, tags) -> target.pendingEdgeTags.put(id, new HashSet<>(tags)));
+        this.removedEdgeTags.forEach((id, tags) -> target.removedEdgeTags.put(id, new HashSet<>(tags)));
+        this.pendingEdgeAttributes.forEach((id, attrs) -> target.pendingEdgeAttributes.put(id, new HashMap<>(attrs)));
+        this.removedEdgeAttributes.forEach((id, attrs) -> target.removedEdgeAttributes.put(id, new HashSet<>(attrs)));
+    }
+
+    private EphemeralGraph createEmptySubgraph() {
+        EphemeralGraph empty = new EphemeralGraph(this.universe, this.idGenerator);
+        for (int id : this.universe.asGraph().nodes().ids()) {
+            empty.tombstonedNodeIds.set(id);
+        }
+        for (int id : this.universe.asGraph().edges().ids()) {
+            empty.tombstonedEdgeIds.set(id);
+        }
+        empty.tombstonedNodeIds.or(this.tombstonedNodeIds);
+        empty.tombstonedEdgeIds.or(this.tombstonedEdgeIds);
+        copyPropertyDeltasTo(empty);
+        return empty;
+    }
+
     Node validateAndWrap(Node node) {
-        java.util.Objects.requireNonNull(node, "Node cannot be null");
-        if (node instanceof ShadowNode) {
-            ShadowNode shadow = (ShadowNode) node;
+        Objects.requireNonNull(node, "Node cannot be null");
+        if (node instanceof ShadowNode shadow) {
             if (shadow.transaction() != this) {
                 throw new IllegalArgumentException("Shadow node belongs to a foreign transaction.");
             }
             return shadow;
         }
-        if (node instanceof EphemeralNode) {
-            EphemeralNode ephemeral = (EphemeralNode) node;
+        if (node instanceof EphemeralNode ephemeral) {
             if (ephemeral.universe() != this.universe) {
                 throw new IllegalArgumentException("Ephemeral node is bound to a foreign Universe.");
             }
             return ephemeral;
         }
-        if (node instanceof dev.chpg.pg.multiverse.universe.UniverseNode) {
-            dev.chpg.pg.multiverse.universe.UniverseNode universeNode = (dev.chpg.pg.multiverse.universe.UniverseNode) node;
+        if (node instanceof UniverseNode universeNode) {
             if (universeNode.universe() != this.universe) {
                 throw new IllegalArgumentException("Universe node belongs to a foreign Universe.");
             }
@@ -105,23 +170,21 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
         }
 
         // 1. If it's already a local transaction element, it's safe to yield raw
-        if (edge instanceof EphemeralEdge) {
-            EphemeralEdge ephemeral = (EphemeralEdge) edge;
+        if (edge instanceof EphemeralEdge ephemeral) {
             if (ephemeral.universe() != this.universe) {
                 throw new IllegalArgumentException("Ephemeral edge is bound to a foreign Universe.");
             }
             return edge;
         }
         // 2. If it's a Shadow wrapper, it's already shielded
-        if (edge instanceof ShadowEdge) {
-            ShadowEdge shadow = (ShadowEdge) edge;
+        if (edge instanceof ShadowEdge shadow) {
             if (shadow.transaction() != this) {
                 throw new IllegalArgumentException("Shadow edge belongs to a foreign transaction.");
             }
             return edge;
         }
         // 3. If it's a raw UniverseEdge, wrap it to protect the core engine
-        if (edge instanceof dev.chpg.pg.multiverse.universe.UniverseEdge universeEdge) {
+        if (edge instanceof UniverseEdge universeEdge) {
             if (universeEdge.universe() != this.universe) {
                 throw new IllegalArgumentException("Cross-universe contamination detected.");
             }
@@ -130,7 +193,6 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
 
         throw new IllegalArgumentException("Foreign edge type detected: " + edge.getClass().getSimpleName());
     }
-
 
     @Override
     public EphemeralGraph createGraph(Node... nodes) {
@@ -169,10 +231,7 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
     public EphemeralGraph createGraph(Graph graph) {
         Objects.requireNonNull(graph, "graph cannot be null");
         validateLineage(graph);
-        EphemeralGraph g = new EphemeralGraph(this.universe, this.idGenerator, graph.nodes(), graph.edges());
-        g.tombstonedNodeIds.or(this.tombstonedNodeIds);
-        g.tombstonedEdgeIds.or(this.tombstonedEdgeIds);
-        return g;
+        return ((EphemeralGraph) graph).createCopy();
     }
 
     /**
@@ -213,10 +272,10 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
         this.removedEdgeAttributes = new HashMap<>();
     }
 
-    private EphemeralGraph(Universe universe, EphemeralIdGenerator idGenerator, int nodeCapacity, int edgeCapacity) {
+    private EphemeralGraph(Universe universe, EphemeralIdGenerator idGenerator, long nodeCapacity, long edgeCapacity) {
         this.universe = Objects.requireNonNull(universe, "Universe cannot be null");
-        int nodeMapCapacity = (int) (nodeCapacity / 0.75f) + 1;
-        int edgeMapCapacity = (int) (edgeCapacity / 0.75f) + 1;
+        int nodeMapCapacity = safeMapCapacity(nodeCapacity);
+        int edgeMapCapacity = safeMapCapacity(edgeCapacity);
         this.nodes = new HashMap<>(nodeMapCapacity);
         this.edges = new HashMap<>(edgeMapCapacity);
         this.inEdges = new HashMap<>(nodeMapCapacity);
@@ -231,7 +290,6 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
         this.pendingEdgeAttributes = new HashMap<>();
         this.removedEdgeAttributes = new HashMap<>();
     }
-
 
     /**
      * Ensures that all incoming graphs belong to the exact same Ephemeral ID sandbox.
@@ -269,16 +327,21 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
     /**
      * Flushes uncommitted property mutations (tags and attributes)
      * directly into the provided Universe engine, filtering out any
-     * elements that were deleted or tombstoned during the transaction.
+     * elements that were deleted, tombstoned, or cascade-deleted.
      * @param core the target universe to flush properties into
      */
     public void flushPropertiesTo(Universe core) {
-        // Intersection Filters
+        Objects.requireNonNull(core, "Universe cannot be null");
+        if (core != this.universe) {
+            throw new IllegalArgumentException("Cannot flush properties to a different Universe.");
+        }
+
+        // Intersection Filters: element must exist in core and not be tombstoned
         java.util.function.IntPredicate isNodeAlive = id ->
-            (id < 0 && this.nodes.containsKey(id)) || (id >= 0 && !this.tombstonedNodeIds.get(id));
+            id > 0 && core.hasNode(id) && !this.tombstonedNodeIds.get(id);
 
         java.util.function.IntPredicate isEdgeAlive = id ->
-            (id < 0 && this.edges.containsKey(id)) || (id >= 0 && !this.tombstonedEdgeIds.get(id));
+            id > 0 && core.hasEdge(id) && !this.tombstonedEdgeIds.get(id);
 
         // Node Properties
         pendingNodeTags.forEach((id, tags) -> {
@@ -351,8 +414,7 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
      * Constructs a new graph of the given nodes
      */
     private EphemeralGraph(Universe universe, EphemeralIdGenerator idGenerator, Node... nodes) {
-        this(universe, idGenerator, nodes.length, 0);
-        Objects.requireNonNull(nodes, "nodes cannot be null");
+        this(universe, idGenerator, requireNonNullArray(nodes, "nodes cannot be null").length, 0L);
         for (Node n : nodes) { Objects.requireNonNull(n, "nodes elements cannot be null"); }
         for (Node node : nodes) {
             addNode(node);
@@ -372,15 +434,7 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
      * Constructs a new graph of the given edges and respective edge nodes
      */
     private EphemeralGraph(Universe universe, EphemeralIdGenerator idGenerator, Edge... edges) {
-        // Over-allocation is Cheap, Rehashing is Expensive
-        // In a highly connected graph, the true number of unique nodes will be much lower than edges.length * 2.
-        // We will likely over-estimate the required capacity. However, in Java HashMap or HashSet implementations,
-        // the "capacity" just dictates the length of the internal bucket array. Over-estimating by a factor of 2 or 3
-        // only costs a few kilobytes of empty array slots. Under-estimating, on the other hand, means the Map hits
-        // its load factor mid-loop, creates a new, larger bucket array, and painstakingly recalculates the hash
-        // and shifts every single existing node into the new buckets.
-        this(universe, idGenerator, edges.length * 2, edges.length);
-        Objects.requireNonNull(edges, "edges cannot be null");
+        this(universe, idGenerator, (long) requireNonNullArray(edges, "edges cannot be null").length * 2L, edges.length);
         for (Edge e : edges) { Objects.requireNonNull(e, "edges elements cannot be null"); }
         for (Edge edge : edges) {
             addEdge(edge);
@@ -393,7 +447,7 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
     private EphemeralGraph(Universe universe, EphemeralIdGenerator idGenerator, EdgeSet edges) {
         this(universe, idGenerator);
         Objects.requireNonNull(edges, "edges cannot be null");
-        for(Edge edge : edges) {
+        for (Edge edge : edges) {
             addEdge(edge);
         }
     }
@@ -414,13 +468,19 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
      * @return The set of incoming edges to the given node
      * @param node the node
      */
-    protected Optional<EdgeSet> getInEdgesToNode(Node node){
+    protected Optional<EdgeSet> getInEdgesToNode(Node node) {
+        if (!isNativeNode(node)) {
+            return Optional.empty();
+        }
         int targetId = node.id();
+        if (!isNodePresent(targetId)) {
+            return Optional.empty();
+        }
         EphemeralEdgeSet localIns = inEdges.get(targetId);
 
-        if (targetId >= 0 && this.universe.hasNode(targetId) && !this.tombstonedNodeIds.get(targetId)) {
+        if (targetId > 0) {
             int[] baselineIn = this.universe.inboundEdges(targetId);
-            java.util.BitSet combinedBits = new java.util.BitSet();
+            BitSet combinedBits = new BitSet();
             if (baselineIn != null) {
                 for (int edgeId : baselineIn) {
                     if (!this.tombstonedEdgeIds.get(edgeId)) {
@@ -428,7 +488,7 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
                     }
                 }
             }
-            java.util.Set<Edge> combinedLocals = new java.util.HashSet<>();
+            Set<Edge> combinedLocals = new HashSet<>();
             if (localIns != null) {
                 for (Edge e : localIns) {
                     combinedLocals.add(e);
@@ -438,17 +498,17 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
             if (combinedBits.isEmpty() && combinedLocals.isEmpty()) {
                 return Optional.empty();
             }
-            return Optional.of(new ShadowEdgeSet(this, new dev.chpg.pg.multiverse.universe.UniverseEdgeSet(this.universe, combinedBits), combinedLocals));
+            return Optional.of(new ShadowEdgeSet(this, new UniverseEdgeSet(this.universe, combinedBits), combinedLocals));
         }
 
         if (localIns == null || localIns.isEmpty()) {
             return Optional.empty();
         }
-        java.util.Set<Edge> combinedLocals = new java.util.HashSet<>();
+        Set<Edge> combinedLocals = new HashSet<>();
         for (Edge e : localIns) {
             combinedLocals.add(e);
         }
-        return Optional.of(new ShadowEdgeSet(this, new dev.chpg.pg.multiverse.universe.UniverseEdgeSet(this.universe, new java.util.BitSet()), combinedLocals));
+        return Optional.of(new ShadowEdgeSet(this, new UniverseEdgeSet(this.universe, new BitSet()), combinedLocals));
     }
 
     /**
@@ -456,13 +516,19 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
      * @return The set of out-coming edges from the given node
      * @param node the node
      */
-    protected Optional<EdgeSet> getOutEdgesFromNode(Node node){
+    protected Optional<EdgeSet> getOutEdgesFromNode(Node node) {
+        if (!isNativeNode(node)) {
+            return Optional.empty();
+        }
         int targetId = node.id();
+        if (!isNodePresent(targetId)) {
+            return Optional.empty();
+        }
         EphemeralEdgeSet localOuts = outEdges.get(targetId);
 
-        if (targetId >= 0 && this.universe.hasNode(targetId) && !this.tombstonedNodeIds.get(targetId)) {
+        if (targetId > 0) {
             int[] baselineOut = this.universe.outboundEdges(targetId);
-            java.util.BitSet combinedBits = new java.util.BitSet();
+            BitSet combinedBits = new BitSet();
             if (baselineOut != null) {
                 for (int edgeId : baselineOut) {
                     if (!this.tombstonedEdgeIds.get(edgeId)) {
@@ -470,7 +536,7 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
                     }
                 }
             }
-            java.util.Set<Edge> combinedLocals = new java.util.HashSet<>();
+            Set<Edge> combinedLocals = new HashSet<>();
             if (localOuts != null) {
                 for (Edge e : localOuts) {
                     combinedLocals.add(e);
@@ -480,17 +546,17 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
             if (combinedBits.isEmpty() && combinedLocals.isEmpty()) {
                 return Optional.empty();
             }
-            return Optional.of(new ShadowEdgeSet(this, new dev.chpg.pg.multiverse.universe.UniverseEdgeSet(this.universe, combinedBits), combinedLocals));
+            return Optional.of(new ShadowEdgeSet(this, new UniverseEdgeSet(this.universe, combinedBits), combinedLocals));
         }
 
         if (localOuts == null || localOuts.isEmpty()) {
             return Optional.empty();
         }
-        java.util.Set<Edge> combinedLocals = new java.util.HashSet<>();
+        Set<Edge> combinedLocals = new HashSet<>();
         for (Edge e : localOuts) {
             combinedLocals.add(e);
         }
-        return Optional.of(new ShadowEdgeSet(this, new dev.chpg.pg.multiverse.universe.UniverseEdgeSet(this.universe, new java.util.BitSet()), combinedLocals));
+        return Optional.of(new ShadowEdgeSet(this, new UniverseEdgeSet(this.universe, new BitSet()), combinedLocals));
     }
 
     @Override
@@ -501,13 +567,13 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
         }
 
         // 2. Check if the core node was deleted in this transaction
-        if (this.tombstonedNodeIds.get(id)) {
+        if (id == 0 || this.tombstonedNodeIds.get(id)) {
             return Optional.empty();
         }
 
         // 3. Fallback to the core engine baseline
         if (this.universe.hasNode(id)) {
-            return Optional.of(new dev.chpg.pg.multiverse.ephemeral.ShadowNode(this, new dev.chpg.pg.multiverse.universe.UniverseNode(this.universe, id)));
+            return Optional.of(new ShadowNode(this, new UniverseNode(this.universe, id)));
         }
 
         return Optional.empty();
@@ -521,34 +587,35 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
         }
 
         // 2. Check if the core edge was deleted in this transaction
-        if (this.tombstonedEdgeIds.get(id)) {
+        if (id == 0 || this.tombstonedEdgeIds.get(id)) {
             return Optional.empty();
         }
 
         // 3. Fallback to the core engine baseline
         if (this.universe.hasEdge(id)) {
-            return Optional.of(new dev.chpg.pg.multiverse.ephemeral.ShadowEdge(this, new dev.chpg.pg.multiverse.universe.UniverseEdge(this.universe, id)));
+            return Optional.of(new ShadowEdge(this, new UniverseEdge(this.universe, id)));
         }
 
         return Optional.empty();
     }
-
 
     @Override
     public boolean addNode(Node node) {
         Objects.requireNonNull(node, "node cannot be null");
 
         // --- 1. Handle Universe Baseline Elements ---
-        if (node instanceof dev.chpg.pg.multiverse.universe.UniverseNode un) {
+        if (node instanceof UniverseNode un) {
             if (un.universe() != this.universe) {
                 throw new IllegalArgumentException("Cross-universe contamination: Node belongs to a different universe.");
+            }
+            if (!this.universe.hasNode(un.id())) {
+                throw new IllegalArgumentException("UniverseNode does not exist in this Universe: " + un.id());
             }
             // If it was deleted in this transaction, resurrect it
             if (this.tombstonedNodeIds.get(un.id())) {
                 this.tombstonedNodeIds.clear(un.id());
                 return true;
             }
-            // It's already in the baseline! No need to add it to the local delta map.
             return false;
         }
 
@@ -556,17 +623,22 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
             if (sn.universe() != this.universe) {
                 throw new IllegalArgumentException("Cross-universe contamination: ShadowNode belongs to a different universe.");
             }
+            if (!this.universe.hasNode(sn.id())) {
+                throw new IllegalArgumentException("ShadowNode does not exist in this Universe: " + sn.id());
+            }
             if (this.tombstonedNodeIds.get(sn.id())) {
                 this.tombstonedNodeIds.clear(sn.id());
                 return true;
             }
-            // ShadowNodes are just views of the baseline. We don't ingest them.
             return false;
         }
 
         // --- 2. Handle Local Ephemeral Elements ---
         if (!(node instanceof EphemeralNode en)) {
             throw new IllegalArgumentException("Expected EphemeralNode or UniverseNode in EphemeralGraph, got " + node.getClass().getSimpleName());
+        }
+        if (en.universe() != this.universe) {
+            throw new IllegalArgumentException("Cross-universe contamination: EphemeralNode belongs to a different universe.");
         }
         if (en.id() >= 0) {
             throw new IllegalArgumentException("Node ID domain must be negative.");
@@ -589,48 +661,69 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
         Objects.requireNonNull(edge, "edge cannot be null");
 
         // --- 1. Handle Universe Baseline Elements ---
-        if (edge instanceof dev.chpg.pg.multiverse.universe.UniverseEdge ue) {
+        if (edge instanceof UniverseEdge ue) {
             if (ue.universe() != this.universe) {
                 throw new IllegalArgumentException("Cross-universe contamination: Edge belongs to a different universe.");
             }
+            if (!this.universe.hasEdge(ue.id())) {
+                throw new IllegalArgumentException("UniverseEdge does not exist in this Universe: " + ue.id());
+            }
+            boolean changed = false;
+            changed |= addNode(ue.from());
+            changed |= addNode(ue.to());
             if (this.tombstonedEdgeIds.get(ue.id())) {
                 this.tombstonedEdgeIds.clear(ue.id());
-                return true;
+                changed = true;
             }
-            return false;
+            return changed;
         }
 
         if (edge instanceof ShadowEdge se) {
             if (se.universe() != this.universe) {
                 throw new IllegalArgumentException("Cross-universe contamination: ShadowEdge belongs to a different universe.");
             }
+            if (!this.universe.hasEdge(se.id())) {
+                throw new IllegalArgumentException("ShadowEdge does not exist in this Universe: " + se.id());
+            }
+            boolean changed = false;
+            changed |= addNode(se.backingEdge().from());
+            changed |= addNode(se.backingEdge().to());
             if (this.tombstonedEdgeIds.get(se.id())) {
                 this.tombstonedEdgeIds.clear(se.id());
-                return true;
+                changed = true;
             }
-            return false;
+            return changed;
         }
 
         // --- 2. Handle Local Ephemeral Elements ---
-        if (!(edge instanceof EphemeralEdge)) {
+        if (!(edge instanceof EphemeralEdge ee)) {
             throw new IllegalArgumentException("Expected EphemeralEdge or UniverseEdge in EphemeralGraph, got " + edge.getClass().getSimpleName());
+        }
+        if (ee.universe() != this.universe) {
+            throw new IllegalArgumentException("Cross-universe contamination: EphemeralEdge belongs to a different universe.");
         }
 
         // Auto-vivify terminal nodes
         boolean result = false;
-        result |= addNode(edge.from());
-        result |= addNode(edge.to());
-        result |= linkEdge(edge);
+        result |= addNode(ee.from());
+        result |= addNode(ee.to());
+        result |= linkEdge(ee);
         return result;
     }
 
     @Override
     public boolean linkAllEdges(Collection<? extends Edge> edges) {
         Objects.requireNonNull(edges, "edges cannot be null");
-        boolean result = false;
         for (Edge edge : edges) {
             Objects.requireNonNull(edge, "edge set elements cannot be null");
+            Edge validated = validateAndWrap(edge);
+            int fromId = validated.id() > 0 ? this.universe.edgeSource(validated.id()) : validated.from().id();
+            int toId = validated.id() > 0 ? this.universe.edgeTarget(validated.id()) : validated.to().id();
+            if (!isNodePresent(fromId) || !isNodePresent(toId)) {
+                throw new IllegalArgumentException("Source or target node is not present in the graph.");
+            }
         }
+        boolean result = false;
         for (Edge edge : edges) {
             result |= linkEdge(edge);
         }
@@ -638,12 +731,15 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
     }
 
     private boolean isNodePresent(int id) {
-        if (id >= 0) {
+        if (id > 0) {
             // Universe Node: Must exist in the core engine AND not be deleted in this transaction
             return !this.tombstonedNodeIds.get(id) && this.universe.hasNode(id);
         }
-        // Ephemeral Node: Must exist in the local sandbox
-        return nodes.containsKey(id);
+        if (id < 0) {
+            // Ephemeral Node: Must exist in the local sandbox
+            return nodes.containsKey(id);
+        }
+        return false;
     }
 
     @Override
@@ -653,25 +749,22 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
         Edge validated = validateAndWrap(edge);
         int targetId = validated.id();
 
-        if (targetId >= 0) {
+        if (targetId > 0) {
+            if (!this.universe.hasEdge(targetId)) {
+                throw new IllegalArgumentException("Edge does not exist in this Universe: " + targetId);
+            }
+            int sourceId = this.universe.edgeSource(targetId);
+            int destId = this.universe.edgeTarget(targetId);
+            if (!isNodePresent(sourceId) || !isNodePresent(destId)) {
+                throw new IllegalArgumentException("Source or target node is not present in the graph.");
+            }
             if (this.tombstonedEdgeIds.get(targetId)) {
                 this.tombstonedEdgeIds.clear(targetId);
-                if (edges.putIfAbsent(targetId, validated) == null) {
-                    outEdges.computeIfAbsent(validated.from().id(), k -> new EphemeralEdgeSet()).add(validated);
-                    inEdges.computeIfAbsent(validated.to().id(), k -> new EphemeralEdgeSet()).add(validated);
-                }
-                return true;
-            }
-            if (edges.putIfAbsent(targetId, validated) == null) {
-                outEdges.computeIfAbsent(validated.from().id(), k -> new EphemeralEdgeSet()).add(validated);
-                inEdges.computeIfAbsent(validated.to().id(), k -> new EphemeralEdgeSet()).add(validated);
                 return true;
             }
             return false;
         } else {
             // Validate Topology Anchors
-            // The graph MUST violently fail if the nodes aren't registered,
-            // otherwise the adjacency maps will throw NullPointerExceptions.
             if (!isNodePresent(validated.from().id()) || !isNodePresent(validated.to().id())) {
                 throw new IllegalArgumentException("Source or target node is not present in the graph.");
             }
@@ -691,9 +784,14 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
     @Override
     public boolean addAllNodes(Collection<? extends Node> nodes) {
         Objects.requireNonNull(nodes, "nodes cannot be null");
-        boolean result = false;
-        for(Node node : nodes) {
+        for (Node node : nodes) {
             Objects.requireNonNull(node, "node set elements cannot be null");
+            if (!isNativeNode(node)) {
+                throw new IllegalArgumentException("Expected native node in EphemeralGraph, got " + node.getClass().getSimpleName());
+            }
+        }
+        boolean result = false;
+        for (Node node : nodes) {
             result |= addNode(node);
         }
         return result;
@@ -701,70 +799,91 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
 
     @Override
     public boolean addAllEdges(Collection<? extends Edge> edges) {
-        Objects.requireNonNull(nodes, "edges cannot be null");
-        boolean result = false;
-        for(Edge edge : edges) {
+        Objects.requireNonNull(edges, "edges cannot be null");
+        for (Edge edge : edges) {
             Objects.requireNonNull(edge, "edge set elements cannot be null");
+            validateAndWrap(edge);
+        }
+        boolean result = false;
+        for (Edge edge : edges) {
             result |= addEdge(edge);
         }
         return result;
     }
 
+    private void scrubLocalIncidentEdges(int targetId) {
+        EphemeralEdgeSet outSet = outEdges.remove(targetId);
+        EphemeralEdgeSet inSet = inEdges.remove(targetId);
+
+        if (outSet != null) {
+            for (Edge out : outSet) {
+                edges.remove(out.id());
+                int toId = out.to().id();
+                if (toId != targetId) {
+                    EphemeralEdgeSet neighborIn = inEdges.get(toId);
+                    if (neighborIn != null) {
+                        neighborIn.remove(out);
+                    }
+                }
+            }
+        }
+
+        if (inSet != null) {
+            for (Edge in : inSet) {
+                int fromId = in.from().id();
+                if (fromId != targetId) {
+                    edges.remove(in.id());
+                    EphemeralEdgeSet neighborOut = outEdges.get(fromId);
+                    if (neighborOut != null) {
+                        neighborOut.remove(in);
+                    }
+                }
+            }
+        }
+    }
+
+    private boolean tombstoneUniverseNode(int id) {
+        if (!this.universe.hasNode(id) || this.tombstonedNodeIds.get(id)) {
+            return false;
+        }
+        this.tombstonedNodeIds.set(id);
+
+        // Cascade tombstones to baseline Universe edges
+        int[] outs = this.universe.outboundEdges(id);
+        if (outs != null) {
+            for (int edgeId : outs) {
+                this.tombstonedEdgeIds.set(edgeId);
+            }
+        }
+        int[] ins = this.universe.inboundEdges(id);
+        if (ins != null) {
+            for (int edgeId : ins) {
+                this.tombstonedEdgeIds.set(edgeId);
+            }
+        }
+
+        // Cascade delete any local ephemeral edges attached to this Universe node
+        scrubLocalIncidentEdges(id);
+        return true;
+    }
+
     @Override
     public boolean removeNode(Node node) {
-        if (node instanceof dev.chpg.pg.multiverse.universe.UniverseNode un) {
-            if (un.universe() == this.universe && this.universe.hasNode(un.id())) {
-                if (this.tombstonedNodeIds.get(un.id())) {
-                    return false;
-                }
-                this.tombstonedNodeIds.set(un.id());
-
-                // Cascade tombstones to baseline edges
-                int[] outs = this.universe.outboundEdges(un.id());
-                if (outs != null) {
-                    for (int edgeId : outs) {
-                        this.tombstonedEdgeIds.set(edgeId);
-                    }
-                }
-                int[] ins = this.universe.inboundEdges(un.id());
-                if (ins != null) {
-                    for (int edgeId : ins) {
-                        this.tombstonedEdgeIds.set(edgeId);
-                    }
-                }
-
-                return true;
+        if (node instanceof UniverseNode un) {
+            if (un.universe() == this.universe) {
+                return tombstoneUniverseNode(un.id());
             }
             return false;
         }
         if (node instanceof ShadowNode sn) {
-            if (sn.universe() == this.universe && this.universe.hasNode(sn.id())) {
-                if (this.tombstonedNodeIds.get(sn.id())) {
-                    return false;
-                }
-                this.tombstonedNodeIds.set(sn.id());
-
-                // Cascade tombstones to baseline edges
-                int[] outs = this.universe.outboundEdges(sn.id());
-                if (outs != null) {
-                    for (int edgeId : outs) {
-                        this.tombstonedEdgeIds.set(edgeId);
-                    }
-                }
-                int[] ins = this.universe.inboundEdges(sn.id());
-                if (ins != null) {
-                    for (int edgeId : ins) {
-                        this.tombstonedEdgeIds.set(edgeId);
-                    }
-                }
-
-                return true;
+            if (sn.universe() == this.universe) {
+                return tombstoneUniverseNode(sn.id());
             }
             return false;
         }
 
         // 1. Silent Ignore
-        if (!(node instanceof EphemeralNode en)) {
+        if (!(node instanceof EphemeralNode en) || en.universe() != this.universe) {
             return false;
         }
 
@@ -775,37 +894,15 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
             return false;
         }
 
-        EphemeralEdgeSet outSet = outEdges.remove(targetId);
-        EphemeralEdgeSet inSet = inEdges.remove(targetId);
-
-        // 3. Cascading Teardown: Scrub Outbound Edges
-        if (outSet != null) {
-            for (Edge out : outSet) {
-                edges.remove(out.id()); // Remove from global registry
-                int toId = out.to().id();
-                if (toId != targetId) { // Skip self-loops, pillar already collapsed
-                    inEdges.get(toId).remove(out); // Disconnect from neighbor
-                }
-            }
-        }
-
-        // 4. Cascading Teardown: Scrub Inbound Edges
-        if (inSet != null) {
-            for (Edge in : inSet) {
-                int fromId = in.from().id();
-                if (fromId != targetId) { // Skip self-loops, handled in outbound pass
-                    edges.remove(in.id()); // Remove from global registry
-                    outEdges.get(fromId).remove(in); // Disconnect from neighbor
-                }
-            }
-        }
+        // 3. Cascading Teardown: Scrub Outbound & Inbound Local Edges
+        scrubLocalIncidentEdges(targetId);
 
         return true;
     }
 
     @Override
     public boolean removeEdge(Edge edge) {
-        if (edge instanceof dev.chpg.pg.multiverse.universe.UniverseEdge ue) {
+        if (edge instanceof UniverseEdge ue) {
             if (ue.universe() == this.universe && this.universe.hasEdge(ue.id())) {
                 if (this.tombstonedEdgeIds.get(ue.id())) {
                     return false;
@@ -827,14 +924,20 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
         }
 
         // 1. Silent Ignore
-        if (!(edge instanceof EphemeralEdge ee) || !edges.containsKey(ee.id())) {
+        if (!(edge instanceof EphemeralEdge ee) || ee.universe() != this.universe || !edges.containsKey(ee.id())) {
             return false;
         }
 
         // 2. Teardown
         edges.remove(ee.id());
-        outEdges.get(ee.from().id()).remove(ee);
-        inEdges.get(ee.to().id()).remove(ee);
+        EphemeralEdgeSet outSet = outEdges.get(ee.from().id());
+        if (outSet != null) {
+            outSet.remove(ee);
+        }
+        EphemeralEdgeSet inSet = inEdges.get(ee.to().id());
+        if (inSet != null) {
+            inSet.remove(ee);
+        }
         return true;
     }
 
@@ -842,10 +945,10 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
     public boolean removeAllNodes(Collection<? extends Node> nodes) {
         Objects.requireNonNull(nodes, "nodes cannot be null");
         boolean result = false;
-        for(Node node : nodes) {
+        for (Node node : nodes) {
             Objects.requireNonNull(node, "node set elements cannot be null");
         }
-        for(Node node : new ArrayList<>(nodes)) {
+        for (Node node : new ArrayList<>(nodes)) {
             result |= removeNode(node);
         }
         return result;
@@ -855,10 +958,10 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
     public boolean removeAllEdges(Collection<? extends Edge> edges) {
         Objects.requireNonNull(edges, "edges cannot be null");
         boolean result = false;
-        for(Edge edge : edges) {
+        for (Edge edge : edges) {
             Objects.requireNonNull(edge, "edge set elements cannot be null");
         }
-        for(Edge edge : new ArrayList<>(edges)) {
+        for (Edge edge : new ArrayList<>(edges)) {
             result |= removeEdge(edge);
         }
         return result;
@@ -867,13 +970,12 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
     @Override
     public boolean retainAllNodes(Collection<? extends Node> nodesToKeep) {
         Objects.requireNonNull(nodesToKeep, "nodes cannot be null");
-        for(Node node : nodesToKeep) {
+        for (Node node : nodesToKeep) {
             Objects.requireNonNull(node, "node set elements cannot be null");
         }
         boolean result = false;
-        // Collect nodes to remove to avoid concurrent modification
         Collection<Node> toRemove = new ArrayList<>();
-        for (Node node : this.nodes.values()) {
+        for (Node node : new ArrayList<>(this.nodes())) {
             if (!nodesToKeep.contains(node)) {
                 toRemove.add(node);
             }
@@ -887,12 +989,12 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
     @Override
     public boolean retainAllEdges(Collection<? extends Edge> edgesToKeep) {
         Objects.requireNonNull(edgesToKeep, "edges cannot be null");
-        for(Edge edge : edgesToKeep) {
+        for (Edge edge : edgesToKeep) {
             Objects.requireNonNull(edge, "edge set elements cannot be null");
         }
         boolean result = false;
         Collection<Edge> toRemove = new ArrayList<>();
-        for (Edge edge : this.edges.values()) {
+        for (Edge edge : new ArrayList<>(this.edges())) {
             if (!edgesToKeep.contains(edge)) {
                 toRemove.add(edge);
             }
@@ -902,21 +1004,40 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
         }
         return result;
     }
-    
+
+    @Override
     public void clearEdges() {
+        for (EphemeralEdgeSet set : inEdges.values()) {
+            set.clear();
+        }
+        for (EphemeralEdgeSet set : outEdges.values()) {
+            set.clear();
+        }
+        edges.clear();
+        for (int id : this.universe.asGraph().edges().ids()) {
+            this.tombstonedEdgeIds.set(id);
+        }
+        clearEdgePropertyDeltas();
+    }
+
+    @Override
+    public void clear() {
         inEdges.clear();
         outEdges.clear();
         edges.clear();
-    }
-    
-    public void clear() {
-        clearEdges();
         nodes.clear();
+        for (int id : this.universe.asGraph().nodes().ids()) {
+            this.tombstonedNodeIds.set(id);
+        }
+        for (int id : this.universe.asGraph().edges().ids()) {
+            this.tombstonedEdgeIds.set(id);
+        }
+        clearPropertyDeltas();
     }
 
     @Override
     public NodeSet nodes() {
-        return new ShadowNodeSet(this, universe.asGraph().nodes(), new java.util.HashSet<>(nodes.values()));
+        return new ShadowNodeSet(this, universe.asGraph().nodes(), new HashSet<>(nodes.values()));
     }
 
     /**
@@ -939,128 +1060,170 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
         return java.util.Collections.unmodifiableCollection(edges.values());
     }
 
-
     @Override
     public EdgeSet edges() {
-        return new ShadowEdgeSet(this, universe.asGraph().edges(), new java.util.HashSet<>(edges.values()));
+        return new ShadowEdgeSet(this, universe.asGraph().edges(), new HashSet<>(edges.values()));
     }
 
     @Override
-    public EdgeSet edges(Node node, Direction direction){
-        if(direction == Direction.IN){
-            return getInEdgesToNode(node).map(EphemeralEdgeSet::new).orElseGet(EphemeralEdgeSet::new);
-        } else if(direction == Direction.OUT){
-            return getOutEdgesFromNode(node).map(EphemeralEdgeSet::new).orElseGet(EphemeralEdgeSet::new);
-        } else {
-            EphemeralEdgeSet edges = getInEdgesToNode(node).map(EphemeralEdgeSet::new).orElseGet(EphemeralEdgeSet::new);
-            getOutEdgesFromNode(node).ifPresent(edges::addAll);
-            return edges;
+    public EdgeSet edges(Node node, Direction direction) {
+        Objects.requireNonNull(direction, "direction cannot be null");
+        if (!isNativeNode(node) || !isNodePresent(node.id())) {
+            return EMPTY_EDGES;
         }
+        return switch (direction) {
+            case IN -> getInEdgesToNode(node).orElse(EMPTY_EDGES);
+            case OUT -> getOutEdgesFromNode(node).orElse(EMPTY_EDGES);
+            case BOTH -> {
+                Optional<EdgeSet> ins = getInEdgesToNode(node);
+                Optional<EdgeSet> outs = getOutEdgesFromNode(node);
+                if (ins.isEmpty()) {
+                    yield outs.orElse(EMPTY_EDGES);
+                }
+                if (outs.isEmpty()) {
+                    yield ins.get();
+                }
+                yield ins.get().union(outs.get());
+            }
+        };
+    }
+
+    private NodeSet buildHybridNodeSet(BitSet positiveIds, Set<Node> localNodesSet) {
+        if (positiveIds.isEmpty() && localNodesSet.isEmpty()) {
+            return NodeSet.empty();
+        }
+        return new ShadowNodeSet(this, new UniverseNodeSet(this.universe, positiveIds), localNodesSet);
     }
 
     @Override
     public NodeSet roots() {
-        EphemeralNodeSet result = new EphemeralNodeSet();
-        for (Node n : this.nodes.values()) {
-            EphemeralEdgeSet inbound = this.inEdges.get(n.id());
-            if (inbound == null || inbound.isEmpty()) {
-                result.add(n);
+        BitSet positiveRoots = new BitSet();
+        Set<Node> localRoots = new HashSet<>();
+        for (Node n : this.nodes()) {
+            if (degree(n, Direction.IN) == 0) {
+                if (n.id() > 0) {
+                    positiveRoots.set(n.id());
+                } else {
+                    localRoots.add(n);
+                }
             }
         }
-        return result;
+        return buildHybridNodeSet(positiveRoots, localRoots);
     }
 
     @Override
     public NodeSet leaves() {
-        EphemeralNodeSet result = new EphemeralNodeSet();
-        for (Node n : this.nodes.values()) {
-            EphemeralEdgeSet outbound = this.outEdges.get(n.id());
-            if (outbound == null || outbound.isEmpty()) {
-                result.add(n);
+        BitSet positiveLeaves = new BitSet();
+        Set<Node> localLeaves = new HashSet<>();
+        for (Node n : this.nodes()) {
+            if (degree(n, Direction.OUT) == 0) {
+                if (n.id() > 0) {
+                    positiveLeaves.set(n.id());
+                } else {
+                    localLeaves.add(n);
+                }
             }
         }
-        return result;
+        return buildHybridNodeSet(positiveLeaves, localLeaves);
     }
 
     @Override
     public NodeSet isolated() {
-        EphemeralNodeSet result = new EphemeralNodeSet();
-        for (Node n : this.nodes.values()) {
-            EphemeralEdgeSet inbound = this.inEdges.get(n.id());
-            EphemeralEdgeSet outbound = this.outEdges.get(n.id());
-
-            boolean noIn = (inbound == null || inbound.isEmpty());
-            boolean noOut = (outbound == null || outbound.isEmpty());
-
-            if (noIn && noOut) {
-                result.add(n);
+        BitSet positiveIsolated = new BitSet();
+        Set<Node> localIsolated = new HashSet<>();
+        for (Node n : this.nodes()) {
+            if (degree(n, Direction.IN) == 0 && degree(n, Direction.OUT) == 0) {
+                if (n.id() > 0) {
+                    positiveIsolated.set(n.id());
+                } else {
+                    localIsolated.add(n);
+                }
             }
         }
-        return result;
+        return buildHybridNodeSet(positiveIsolated, localIsolated);
     }
 
     @Override
-    public NodeSet predecessors(Node origin){
+    public NodeSet predecessors(Node origin) {
         Objects.requireNonNull(origin, "origin cannot be null");
         return predecessors(singleton(origin));
     }
 
     @Override
-    public NodeSet predecessors(Graph origin){
+    public NodeSet predecessors(Graph origin) {
         Objects.requireNonNull(origin, "origin cannot be null");
         return predecessors(origin.nodes());
     }
 
     @Override
-    public NodeSet predecessors(NodeSet origin){
+    public NodeSet predecessors(NodeSet origin) {
         Objects.requireNonNull(origin, "origin cannot be null");
-        NodeSet result = new EphemeralNodeSet();
-        for(Node node : origin){
-            getInEdgesToNode(node).ifPresent(inEdges -> {
-                for(Edge edge : inEdges){
-                    result.add(edge.from());
+        BitSet positiveIds = new BitSet();
+        Set<Node> localSet = new HashSet<>();
+        for (Node node : origin) {
+            Objects.requireNonNull(node, "origin elements cannot be null");
+            getInEdgesToNode(node).ifPresent(inEdgeSet -> {
+                for (Edge edge : inEdgeSet) {
+                    Node from = edge.from();
+                    if (from.id() > 0) {
+                        positiveIds.set(from.id());
+                    } else {
+                        localSet.add(from);
+                    }
                 }
             });
         }
-        return result;
+        return buildHybridNodeSet(positiveIds, localSet);
     }
 
     @Override
-    public NodeSet successors(Node origin){
+    public NodeSet successors(Node origin) {
         Objects.requireNonNull(origin, "origin cannot be null");
         return successors(singleton(origin));
     }
 
     @Override
-    public NodeSet successors(Graph origin){
+    public NodeSet successors(Graph origin) {
         Objects.requireNonNull(origin, "origin cannot be null");
         return successors(origin.nodes());
     }
 
     @Override
-    public NodeSet successors(NodeSet origin){
+    public NodeSet successors(NodeSet origin) {
         Objects.requireNonNull(origin, "origin cannot be null");
-        NodeSet result = new EphemeralNodeSet();
-        for(Node node : origin){
-            getOutEdgesFromNode(node).ifPresent(outEdges -> {
-                for(Edge edge : outEdges){
-                    result.add(edge.to());
+        BitSet positiveIds = new BitSet();
+        Set<Node> localSet = new HashSet<>();
+        for (Node node : origin) {
+            Objects.requireNonNull(node, "origin elements cannot be null");
+            getOutEdgesFromNode(node).ifPresent(outEdgeSet -> {
+                for (Edge edge : outEdgeSet) {
+                    Node to = edge.to();
+                    if (to.id() > 0) {
+                        positiveIds.set(to.id());
+                    } else {
+                        localSet.add(to);
+                    }
                 }
             });
         }
-        return result;
+        return buildHybridNodeSet(positiveIds, localSet);
     }
 
     @Override
-    public Graph forwardStep(Node origin){
+    public Graph forwardStep(Node origin) {
         Objects.requireNonNull(origin, "origin cannot be null");
         return forwardStep(singleton(origin));
     }
 
-    private void forwardStepCore(NodeSet origin, Graph result) {
-        for(Node node : origin){
-            getOutEdgesFromNode(node).ifPresent(outEdges -> {
-                for(Edge edge : outEdges){
+    private void forwardStepCore(NodeSet origin, EphemeralGraph result) {
+        for (Node node : origin) {
+            Objects.requireNonNull(node, "origin elements cannot be null");
+            if (!isNativeNode(node) || !isNodePresent(node.id())) {
+                continue;
+            }
+            result.addNode(node);
+            getOutEdgesFromNode(node).ifPresent(outEdgeSet -> {
+                for (Edge edge : outEdgeSet) {
                     result.addNode(edge.from());
                     result.addNode(edge.to());
                     result.addEdge(edge);
@@ -1070,32 +1233,35 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
     }
 
     @Override
-    public Graph forwardStep(Graph origin){
+    public Graph forwardStep(Graph origin) {
         Objects.requireNonNull(origin, "origin cannot be null");
         validateLineage(origin);
-        Graph result = createGraph(origin);
-        forwardStepCore(origin.nodes(), result);
-        return result;
+        return forwardStep(origin.nodes());
     }
 
     @Override
-    public Graph forwardStep(NodeSet origin){
+    public Graph forwardStep(NodeSet origin) {
         Objects.requireNonNull(origin, "origin cannot be null");
-        Graph result = createGraph(origin);
+        EphemeralGraph result = createEmptySubgraph();
         forwardStepCore(origin, result);
         return result;
     }
 
     @Override
-    public Graph reverseStep(Node origin){
+    public Graph reverseStep(Node origin) {
         Objects.requireNonNull(origin, "origin cannot be null");
         return reverseStep(singleton(origin));
     }
 
-    private void reverseStepCore(NodeSet origin, Graph result) {
-        for(Node node : origin){
-            getInEdgesToNode(node).ifPresent(inEdges -> {
-                for(Edge edge : inEdges){
+    private void reverseStepCore(NodeSet origin, EphemeralGraph result) {
+        for (Node node : origin) {
+            Objects.requireNonNull(node, "origin elements cannot be null");
+            if (!isNativeNode(node) || !isNodePresent(node.id())) {
+                continue;
+            }
+            result.addNode(node);
+            getInEdgesToNode(node).ifPresent(inEdgeSet -> {
+                for (Edge edge : inEdgeSet) {
                     result.addNode(edge.from());
                     result.addNode(edge.to());
                     result.addEdge(edge);
@@ -1105,18 +1271,16 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
     }
 
     @Override
-    public Graph reverseStep(Graph origin){
+    public Graph reverseStep(Graph origin) {
         Objects.requireNonNull(origin, "origin cannot be null");
         validateLineage(origin);
-        Graph result = createGraph(origin);
-        reverseStepCore(origin.nodes(), result);
-        return result;
+        return reverseStep(origin.nodes());
     }
 
     @Override
-    public Graph reverseStep(NodeSet origin){
+    public Graph reverseStep(NodeSet origin) {
         Objects.requireNonNull(origin, "origin cannot be null");
-        Graph result = createGraph(origin);
+        EphemeralGraph result = createEmptySubgraph();
         reverseStepCore(origin, result);
         return result;
     }
@@ -1134,23 +1298,14 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
         copy.tombstonedNodeIds.or(this.tombstonedNodeIds);
         copy.tombstonedEdgeIds.or(this.tombstonedEdgeIds);
 
-        // 3. Deep Copy Node Property Deltas
-        this.pendingNodeTags.forEach((id, tags) -> copy.pendingNodeTags.put(id, new java.util.HashSet<>(tags)));
-        this.removedNodeTags.forEach((id, tags) -> copy.removedNodeTags.put(id, new java.util.HashSet<>(tags)));
-        this.pendingNodeAttributes.forEach((id, attrs) -> copy.pendingNodeAttributes.put(id, new java.util.HashMap<>(attrs)));
-        this.removedNodeAttributes.forEach((id, attrs) -> copy.removedNodeAttributes.put(id, new java.util.HashSet<>(attrs)));
-
-        // 4. Deep Copy Edge Property Deltas
-        this.pendingEdgeTags.forEach((id, tags) -> copy.pendingEdgeTags.put(id, new java.util.HashSet<>(tags)));
-        this.removedEdgeTags.forEach((id, tags) -> copy.removedEdgeTags.put(id, new java.util.HashSet<>(tags)));
-        this.pendingEdgeAttributes.forEach((id, attrs) -> copy.pendingEdgeAttributes.put(id, new java.util.HashMap<>(attrs)));
-        this.removedEdgeAttributes.forEach((id, attrs) -> copy.removedEdgeAttributes.put(id, new java.util.HashSet<>(attrs)));
+        // 3. Deep Copy Property Deltas
+        copyPropertyDeltasTo(copy);
 
         return copy;
     }
 
     @Override
-    public Graph union(Node node){
+    public Graph union(Node node) {
         Objects.requireNonNull(node, "node cannot be null");
         Graph union = createCopy();
         union.addNode(node);
@@ -1158,28 +1313,27 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
     }
 
     @Override
-    public Graph union(Edge edge){
+    public Graph union(Edge edge) {
         Objects.requireNonNull(edge, "edge cannot be null");
         Graph union = createCopy();
         union.addEdge(edge);
         return union;
     }
 
-
-    private Optional<Integer> topologicalVolume(Graph g) {
+    private Optional<Long> topologicalVolume(Graph g) {
         if (g.nodes().isSizeKnown() && g.edges().isSizeKnown()) {
-            return Optional.of(g.nodes().size() + g.edges().size());
+            return Optional.of((long) g.nodes().size() + (long) g.edges().size());
         }
         return Optional.empty();
     }
 
     @Override
-    public Graph union(Graph graph){
+    public Graph union(Graph graph) {
         Objects.requireNonNull(graph, "graph cannot be null");
         validateLineage(graph);
 
-        Optional<Integer> thisVol = topologicalVolume(this);
-        Optional<Integer> otherVol = topologicalVolume(graph);
+        Optional<Long> thisVol = topologicalVolume(this);
+        Optional<Long> otherVol = topologicalVolume(graph);
         if (thisVol.isPresent() && otherVol.isPresent() && thisVol.get() < otherVol.get()) {
             return graph.union(this);
         }
@@ -1191,7 +1345,7 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
     }
 
     @Override
-    public Graph difference(Node node){
+    public Graph difference(Node node) {
         Objects.requireNonNull(node, "node cannot be null");
         Graph difference = createCopy();
         difference.removeNode(node);
@@ -1199,17 +1353,17 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
     }
 
     @Override
-    public Graph difference(Edge edge){
+    public Graph difference(Edge edge) {
         Objects.requireNonNull(edge, "edge cannot be null");
         Graph difference = createCopy();
 
-        for (Edge e : new java.util.ArrayList<>(difference.edges())) {
+        for (Edge e : new ArrayList<>(difference.edges())) {
             if (e.equals(edge)) {
                 difference.removeEdge(e);
             }
         }
 
-        for (Node n : new java.util.ArrayList<>(difference.nodes())) {
+        for (Node n : new ArrayList<>(difference.nodes())) {
             if (n.equals(edge.from()) || n.equals(edge.to())) {
                 difference.removeNode(n);
             }
@@ -1219,11 +1373,11 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
     }
 
     @Override
-    public Graph difference(Graph graph){
+    public Graph difference(Graph graph) {
         Objects.requireNonNull(graph, "graph cannot be null");
         validateLineage(graph);
         Graph difference = createCopy();
-        if(difference.nodes().isEmpty()) {
+        if (difference.nodes().isEmpty()) {
             return difference;
         }
         for (Node node : graph.nodes()) {
@@ -1234,11 +1388,11 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
     }
 
     @Override
-    public Graph differenceEdges(Edge edge){
+    public Graph differenceEdges(Edge edge) {
         Objects.requireNonNull(edge, "edge cannot be null");
         Graph difference = createCopy();
 
-        for (Edge e : new java.util.ArrayList<>(difference.edges())) {
+        for (Edge e : new ArrayList<>(difference.edges())) {
             if (e.equals(edge)) {
                 difference.removeEdge(e);
             }
@@ -1248,27 +1402,27 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
     }
 
     @Override
-    public Graph differenceEdges(Graph graph){
+    public Graph differenceEdges(Graph graph) {
         Objects.requireNonNull(graph, "graph cannot be null");
         validateLineage(graph);
         Graph difference = createCopy();
-        if(difference.edges().isEmpty()) {
+        if (difference.edges().isEmpty()) {
             return difference;
         }
         difference.removeAllEdges(graph.edges());
-    return difference;
+        return difference;
     }
 
     @Override
-    public Graph intersection(Node node){
+    public Graph intersection(Node node) {
         Objects.requireNonNull(node, "node cannot be null");
         Graph intersection = createCopy();
 
-        for (Edge e : new java.util.ArrayList<>(intersection.edges())) {
+        for (Edge e : new ArrayList<>(intersection.edges())) {
             intersection.removeEdge(e);
         }
 
-        for (Node n : new java.util.ArrayList<>(intersection.nodes())) {
+        for (Node n : new ArrayList<>(intersection.nodes())) {
             if (!n.equals(node)) {
                 intersection.removeNode(n);
             }
@@ -1278,21 +1432,21 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
     }
 
     @Override
-    public Graph intersection(Edge edge){
+    public Graph intersection(Edge edge) {
         Objects.requireNonNull(edge, "edge cannot be null");
 
         // 1. Start with an exact replica of the current transaction state
         Graph intersection = createCopy();
 
         // 2. Tombstone all edges that are NOT the target edge
-        for (Edge e : new java.util.ArrayList<>(intersection.edges())) {
+        for (Edge e : new ArrayList<>(intersection.edges())) {
             if (!e.equals(edge)) {
                 intersection.removeEdge(e);
             }
         }
 
         // 3. Tombstone all nodes that are NOT the terminal nodes of the edge
-        for (Node n : new java.util.ArrayList<>(intersection.nodes())) {
+        for (Node n : new ArrayList<>(intersection.nodes())) {
             if (!n.equals(edge.from()) && !n.equals(edge.to())) {
                 intersection.removeNode(n);
             }
@@ -1302,18 +1456,18 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
     }
 
     @Override
-    public Graph intersection(Graph graph){
+    public Graph intersection(Graph graph) {
         Objects.requireNonNull(graph, "graph cannot be null");
         validateLineage(graph);
 
-        Optional<Integer> thisVol = topologicalVolume(this);
-        Optional<Integer> otherVol = topologicalVolume(graph);
+        Optional<Long> thisVol = topologicalVolume(this);
+        Optional<Long> otherVol = topologicalVolume(graph);
         if (thisVol.isPresent() && otherVol.isPresent() && thisVol.get() > otherVol.get()) {
             return graph.intersection(this);
         }
 
         Graph intersection = createCopy();
-        if(intersection.nodes().isEmpty()) {
+        if (intersection.nodes().isEmpty()) {
             return intersection;
         }
         intersection.retainAllNodes(graph.nodes());
@@ -1322,14 +1476,14 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
     }
 
     @Override
-    public Graph betweenStep(Node from, Node to){
+    public Graph betweenStep(Node from, Node to) {
         Objects.requireNonNull(from, "from cannot be null");
         Objects.requireNonNull(to, "to cannot be null");
         return betweenStep(singleton(from), singleton(to));
     }
 
     @Override
-    public Graph betweenStep(Graph from, Graph to){
+    public Graph betweenStep(Graph from, Graph to) {
         Objects.requireNonNull(from, "from cannot be null");
         Objects.requireNonNull(to, "to cannot be null");
         validateLineage(from, to);
@@ -1337,19 +1491,19 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
     }
 
     @Override
-    public Graph betweenStep(NodeSet from, NodeSet to){
+    public Graph betweenStep(NodeSet from, NodeSet to) {
         Objects.requireNonNull(from, "from cannot be null");
         Objects.requireNonNull(to, "to cannot be null");
-        if(from.isEmpty() || to.isEmpty()) {
-            return new EphemeralGraph(this.universe, this.idGenerator);
+        if (from.isEmpty() || to.isEmpty()) {
+            return createEmptySubgraph();
         }
         Graph forward = forwardStep(from);
-        if(forward.nodes().isEmpty()) {
-            return new EphemeralGraph(this.universe, this.idGenerator);
+        if (forward.nodes().isEmpty()) {
+            return createEmptySubgraph();
         }
         Graph reverse = reverseStep(to);
-        if(reverse.nodes().isEmpty()) {
-            return new EphemeralGraph(this.universe, this.idGenerator);
+        if (reverse.nodes().isEmpty()) {
+            return createEmptySubgraph();
         }
         return forward.intersection(reverse);
     }
@@ -1373,35 +1527,44 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
     public Graph between(NodeSet from, NodeSet to) {
         Objects.requireNonNull(from, "from cannot be null");
         Objects.requireNonNull(to, "to cannot be null");
-        if(from.isEmpty() || to.isEmpty()) {
-            return new EphemeralGraph(this.universe, this.idGenerator);
+        if (from.isEmpty() || to.isEmpty()) {
+            return createEmptySubgraph();
         }
         Graph forward = forward(from);
-        if(forward.nodes().isEmpty()) {
-            return new EphemeralGraph(this.universe, this.idGenerator);
+        if (forward.nodes().isEmpty()) {
+            return createEmptySubgraph();
         }
         Graph reverse = reverse(to);
-        if(reverse.nodes().isEmpty()) {
-            return new EphemeralGraph(this.universe, this.idGenerator);
+        if (reverse.nodes().isEmpty()) {
+            return createEmptySubgraph();
         }
         return forward.intersection(reverse);
     }
 
     @Override
-    public Graph forward(Node origin){
+    public Graph forward(Node origin) {
         Objects.requireNonNull(origin, "origin cannot be null");
         return forward(singleton(origin));
     }
 
-    private void forwardCore(NodeSet origin, Graph result) {
-        NodeSet frontier = new EphemeralNodeSet(origin);
-        while(!frontier.isEmpty()){
-            Node next = frontier.one().get();
-            frontier.remove(next);
-            getOutEdgesFromNode(next).ifPresent(outEdges -> {
-                for(Edge edge : outEdges){
-                    if(result.addNode(edge.to())){
-                        frontier.add(edge.to());
+    private void forwardCore(NodeSet origin, EphemeralGraph result) {
+        ArrayDeque<Node> frontier = new ArrayDeque<>();
+        Set<Integer> visited = new HashSet<>();
+        for (Node node : origin) {
+            Objects.requireNonNull(node, "origin elements cannot be null");
+            if (isNativeNode(node) && isNodePresent(node.id()) && visited.add(node.id())) {
+                result.addNode(node);
+                frontier.add(node);
+            }
+        }
+        while (!frontier.isEmpty()) {
+            Node next = frontier.poll();
+            getOutEdgesFromNode(next).ifPresent(outEdgeSet -> {
+                for (Edge edge : outEdgeSet) {
+                    Node target = edge.to();
+                    if (visited.add(target.id())) {
+                        result.addNode(target);
+                        frontier.add(target);
                     }
                     result.addEdge(edge);
                 }
@@ -1410,37 +1573,44 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
     }
 
     @Override
-    public Graph forward(Graph origin){
+    public Graph forward(Graph origin) {
         Objects.requireNonNull(origin, "origin cannot be null");
         validateLineage(origin);
-        Graph result = createGraph(origin);
-        forwardCore(origin.nodes(), result);
-        return result;
+        return forward(origin.nodes());
     }
 
     @Override
-    public Graph forward(NodeSet origin){
+    public Graph forward(NodeSet origin) {
         Objects.requireNonNull(origin, "origin cannot be null");
-        Graph result = createGraph(origin);
+        EphemeralGraph result = createEmptySubgraph();
         forwardCore(origin, result);
         return result;
     }
 
     @Override
-    public Graph reverse(Node origin){
+    public Graph reverse(Node origin) {
         Objects.requireNonNull(origin, "origin cannot be null");
         return reverse(singleton(origin));
     }
 
-    private void reverseCore(NodeSet origin, Graph result) {
-        NodeSet frontier = new EphemeralNodeSet(origin);
-        while(!frontier.isEmpty()){
-            Node next = frontier.one().get();
-            frontier.remove(next);
-            getInEdgesToNode(next).ifPresent(inEdges -> {
-                for(Edge edge : inEdges){
-                    if(result.addNode(edge.from())){
-                        frontier.add(edge.from());
+    private void reverseCore(NodeSet origin, EphemeralGraph result) {
+        ArrayDeque<Node> frontier = new ArrayDeque<>();
+        Set<Integer> visited = new HashSet<>();
+        for (Node node : origin) {
+            Objects.requireNonNull(node, "origin elements cannot be null");
+            if (isNativeNode(node) && isNodePresent(node.id()) && visited.add(node.id())) {
+                result.addNode(node);
+                frontier.add(node);
+            }
+        }
+        while (!frontier.isEmpty()) {
+            Node next = frontier.poll();
+            getInEdgesToNode(next).ifPresent(inEdgeSet -> {
+                for (Edge edge : inEdgeSet) {
+                    Node source = edge.from();
+                    if (visited.add(source.id())) {
+                        result.addNode(source);
+                        frontier.add(source);
                     }
                     result.addEdge(edge);
                 }
@@ -1449,48 +1619,45 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
     }
 
     @Override
-    public Graph reverse(Graph origin){
+    public Graph reverse(Graph origin) {
         Objects.requireNonNull(origin, "origin cannot be null");
         validateLineage(origin);
-        Graph result = createGraph(origin);
-        reverseCore(origin.nodes(), result);
-        return result;
+        return reverse(origin.nodes());
     }
 
     @Override
-    public Graph reverse(NodeSet origin){
+    public Graph reverse(NodeSet origin) {
         Objects.requireNonNull(origin, "origin cannot be null");
-        Graph result = createGraph(origin);
+        EphemeralGraph result = createEmptySubgraph();
         reverseCore(origin, result);
         return result;
     }
 
     @Override
-    public Graph induce(Edge edge){
+    public Graph induce(Edge edge) {
         Objects.requireNonNull(edge, "edge cannot be null");
         return induce(singleton(edge));
     }
 
     @Override
-    public Graph induce(Graph graph){
+    public Graph induce(Graph graph) {
         Objects.requireNonNull(graph, "graph cannot be null");
-        EdgeSet inducibleEdges = new EphemeralEdgeSet();
-        inducibleEdges.addAll(graph.edges());
-        return induce(inducibleEdges);
+        return induce(graph.edges());
     }
 
     @Override
-    public Graph induce(EdgeSet edges){
+    public Graph induce(EdgeSet edges) {
         Objects.requireNonNull(edges, "edges cannot be null");
-        Graph result = createGraph(this);
-        for(Edge edge : edges) {
-            if(result.nodes().contains(edge.from()) && result.nodes().contains(edge.to())) {
+        Graph result = createCopy();
+        NodeSet resultNodes = result.nodes();
+        for (Edge edge : edges) {
+            Objects.requireNonNull(edge, "edges elements cannot be null");
+            if (resultNodes.contains(edge.from()) && resultNodes.contains(edge.to())) {
                 result.addEdge(edge);
             }
         }
         return result;
     }
-
 
     @Override
     public NodeSet singleton(Node node) {
@@ -1511,7 +1678,7 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
         if (node instanceof EphemeralNode en) {
             return en.universe() == this.universe;
         }
-        if (node instanceof dev.chpg.pg.multiverse.universe.UniverseNode un) {
+        if (node instanceof UniverseNode un) {
             return un.universe() == this.universe;
         }
         if (node instanceof ShadowNode sn) {
@@ -1533,14 +1700,14 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
 
     @Override
     public boolean adjacent(Node source, Node target) {
-        if (!(source instanceof EphemeralNode eSource) || !nodes.containsKey(eSource.id())) { return false; }
-        if (!(target instanceof EphemeralNode eTarget) || !nodes.containsKey(eTarget.id())) { return false; }
+        if (!isNativeNode(source) || !isNodePresent(source.id())) { return false; }
+        if (!isNativeNode(target) || !isNodePresent(target.id())) { return false; }
 
-        Optional<EdgeSet> out = getOutEdgesFromNode(eSource);
+        Optional<EdgeSet> out = getOutEdgesFromNode(source);
         if (out.isEmpty()) { return false; }
 
         for (Edge e : out.get()) {
-            if (e.to().equals(eTarget)) {
+            if (e.to().equals(target)) {
                 return true;
             }
         }
@@ -1549,25 +1716,37 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
 
     @Override
     public EdgeSet edges(Node source, Node target) {
-        if (!(source instanceof EphemeralNode eSource) || !nodes.containsKey(eSource.id())) { return EMPTY_EDGES; }
-        if (!(target instanceof EphemeralNode eTarget) || !nodes.containsKey(eTarget.id())) { return EMPTY_EDGES; }
+        if (!isNativeNode(source) || !isNodePresent(source.id())) { return EMPTY_EDGES; }
+        if (!isNativeNode(target) || !isNodePresent(target.id())) { return EMPTY_EDGES; }
 
-        Optional<EdgeSet> out = getOutEdgesFromNode(eSource);
+        Optional<EdgeSet> out = getOutEdgesFromNode(source);
         if (out.isEmpty()) { return EMPTY_EDGES; }
 
-        EdgeSet result = new EphemeralEdgeSet();
+        BitSet positiveIds = new BitSet();
+        Set<Edge> localEdgesSet = new HashSet<>();
         for (Edge e : out.get()) {
-            if (e.to().equals(eTarget)) {
-                result.add(e);
+            if (e.to().equals(target)) {
+                if (e.id() > 0) {
+                    positiveIds.set(e.id());
+                } else {
+                    localEdgesSet.add(e);
+                }
             }
         }
-        return result.isEmpty() ? EMPTY_EDGES : (result.size() == 1 ? new EphemeralImmutableSingletonEdgeSet(result.iterator().next()) : new EphemeralImmutableEdgeSet(result));
+        if (positiveIds.isEmpty() && localEdgesSet.isEmpty()) {
+            return EMPTY_EDGES;
+        }
+        return new ShadowEdgeSet(this, new UniverseEdgeSet(this.universe, positiveIds), localEdgesSet).toImmutable();
     }
 
     @Override
     public int degree(Node node, Direction direction) {
         Objects.requireNonNull(node, "node cannot be null");
         Objects.requireNonNull(direction, "direction cannot be null");
+
+        if (!isNativeNode(node) || !isNodePresent(node.id())) {
+            return 0;
+        }
 
         int count = 0;
 
@@ -1586,7 +1765,7 @@ public final class EphemeralGraph implements Graph, EphemeralFactory, UniverseVi
         }
 
         // 2. Count Universe baseline edge occurrences (respecting transaction tombstones)
-        if (node.id() >= 0) {
+        if (node.id() > 0) {
             if (direction == Direction.OUT || direction == Direction.BOTH) {
                 int[] universeOut = universe.outboundEdges(node.id());
                 if (universeOut != null) {

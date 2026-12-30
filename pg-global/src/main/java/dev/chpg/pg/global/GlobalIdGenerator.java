@@ -18,8 +18,8 @@ public enum GlobalIdGenerator {
     INSTANCE;
 
     // reserving negative values and zero for future capabilities
-    private AtomicInteger nextNodeId = new AtomicInteger(1);
-    private AtomicInteger nextEdgeId = new AtomicInteger(1);
+    private final AtomicInteger nextNodeId = new AtomicInteger(1);
+    private final AtomicInteger nextEdgeId = new AtomicInteger(1);
 
     /**
      * Creates and returns a new globally unique node ID.
@@ -27,7 +27,7 @@ public enum GlobalIdGenerator {
      * @return a unique integer node ID
      */
     public int createNodeId() {
-        return nextNodeId.getAndIncrement();
+        return nextPositiveId(nextNodeId, "Node");
     }
 
     /**
@@ -36,6 +36,18 @@ public enum GlobalIdGenerator {
      * @return a unique integer edge ID
      */
     public int createEdgeId() {
-        return nextEdgeId.getAndIncrement();
+        return nextPositiveId(nextEdgeId, "Edge");
+    }
+
+    private static int nextPositiveId(AtomicInteger counter, String kind) {
+        while (true) {
+            int current = counter.get();
+            if (current <= 0 || current == Integer.MAX_VALUE) {
+                throw new IllegalStateException(kind + " ID space exhausted.");
+            }
+            if (counter.compareAndSet(current, current + 1)) {
+                return current;
+            }
+        }
     }
 }

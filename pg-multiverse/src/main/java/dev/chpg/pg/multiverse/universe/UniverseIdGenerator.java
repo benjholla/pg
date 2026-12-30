@@ -15,7 +15,12 @@ public final class UniverseIdGenerator {
      * @return the node id
      */
     public int createNodeId() {
-        return nextNodeId.getAndIncrement();
+        return nextNodeId.getAndUpdate(curr -> {
+            if (curr == Integer.MAX_VALUE) {
+                throw new IllegalStateException("UniverseNode ID space exhausted.");
+            }
+            return curr + 1;
+        });
     }
 
     /**
@@ -23,7 +28,12 @@ public final class UniverseIdGenerator {
      * @return the edge id
      */
     public int createEdgeId() {
-        return nextEdgeId.getAndIncrement();
+        return nextEdgeId.getAndUpdate(curr -> {
+            if (curr == Integer.MAX_VALUE) {
+                throw new IllegalStateException("UniverseEdge ID space exhausted.");
+            }
+            return curr + 1;
+        });
     }
 
     /**

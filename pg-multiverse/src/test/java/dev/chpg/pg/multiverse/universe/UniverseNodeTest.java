@@ -79,8 +79,14 @@ public class UniverseNodeTest {
     public void testCrossTypeEqualityRejection() {
         Universe universe = new Universe();
         UniverseNode universeNode = new UniverseNode(universe, 100);
-        EphemeralNode ephemeralNode = new EphemeralNode(universe, 100);
+        EphemeralNode ephemeralNode = new EphemeralNode(universe, -100);
+        dev.chpg.pg.api.Node foreignSameIdNode = new dev.chpg.pg.api.Node() {
+            @Override public int id() { return 100; }
+            @Override public dev.chpg.pg.api.TagSet tags() { return null; }
+            @Override public dev.chpg.pg.api.AttributeMap attributes() { return null; }
+        };
 
         assertNotEquals(universeNode, ephemeralNode, "UniverseNode should reject equality with EphemeralNode");
+        assertNotEquals(universeNode, foreignSameIdNode, "UniverseNode should reject equality with foreign Node sharing same ID");
     }
 }

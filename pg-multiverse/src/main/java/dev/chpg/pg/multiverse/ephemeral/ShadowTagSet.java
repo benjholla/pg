@@ -3,10 +3,12 @@ package dev.chpg.pg.multiverse.ephemeral;
 import dev.chpg.pg.api.TagSet;
 import dev.chpg.pg.multiverse.universe.UniverseNode;
 import dev.chpg.pg.multiverse.universe.UniverseEdge;
-import java.util.Iterator;
-import java.util.Set;
-import java.util.HashSet;
 import java.util.AbstractSet;
+import java.util.Collection;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.Objects;
+import java.util.Set;
 
 /**
  * A transactional view for tags on shadowed universe elements.
@@ -24,8 +26,8 @@ public class ShadowTagSet extends AbstractSet<String> implements TagSet {
      * @param backingNode the backing universe node
      */
     public ShadowTagSet(EphemeralGraph transaction, UniverseNode backingNode) {
-        this.transaction = transaction;
-        this.backingTags = backingNode.tags();
+        this.transaction = Objects.requireNonNull(transaction, "Transaction cannot be null");
+        this.backingTags = Objects.requireNonNull(backingNode, "Backing node cannot be null").tags();
         this.id = backingNode.id();
         this.isNode = true;
     }
@@ -36,8 +38,8 @@ public class ShadowTagSet extends AbstractSet<String> implements TagSet {
      * @param backingEdge the backing universe edge
      */
     public ShadowTagSet(EphemeralGraph transaction, UniverseEdge backingEdge) {
-        this.transaction = transaction;
-        this.backingTags = backingEdge.tags();
+        this.transaction = Objects.requireNonNull(transaction, "Transaction cannot be null");
+        this.backingTags = Objects.requireNonNull(backingEdge, "Backing edge cannot be null").tags();
         this.id = backingEdge.id();
         this.isNode = false;
     }
@@ -58,16 +60,32 @@ public class ShadowTagSet extends AbstractSet<String> implements TagSet {
 
     @Override
     public boolean add(String tag) {
+        Objects.requireNonNull(tag, "Tag cannot be null");
         // 1. Clear any pending tombstone for this tag
-        getRemovedTags().remove(tag);
+        boolean resurrected = getRemovedTags().remove(tag);
 
         // 2. If it's already in the universe, don't buffer a redundant add
         if (backingTags.contains(tag)) {
-            return false;
+            return resurrected;
         }
 
         // 3. Buffer the addition
-        return getOrComputePendingTags().add(tag);
+        return getOrComputePendingTags().add(tag) || resurrected;
+    }
+
+    @Override
+    public boolean addAll(Collection<? extends String> c) {
+        Objects.requireNonNull(c, "Tag collection cannot be null");
+        for (String tag : c) {
+            Objects.requireNonNull(tag, "Tag cannot be null");
+        }
+        boolean modified = false;
+        for (String tag : c) {
+            if (add(tag)) {
+                modified = true;
+            }
+        }
+        return modified;
     }
 
     @Override
@@ -81,11 +99,19 @@ public class ShadowTagSet extends AbstractSet<String> implements TagSet {
 
         // 2. If it exists in the backing universe, we MUST drop a tombstone
         if (backingTags.contains(tag)) {
-            getOrComputeRemovedTags().add(tag);
-            return true;
+            boolean newlyTombstoned = getOrComputeRemovedTags().add(tag);
+            return newlyTombstoned || removedFromPending;
         }
 
         return removedFromPending;
+    }
+
+    @Override
+    public void clear() {
+        getPendingTags().clear();
+        for (String tag : backingTags) {
+            getOrComputeRemovedTags().add(tag);
+        }
     }
 
     @Override
@@ -103,24 +129,27 @@ public class ShadowTagSet extends AbstractSet<String> implements TagSet {
 
     @Override
     public int size() {
-        // We calculate the virtual size by combining sets
-        int baseline = backingTags.size();
-        int pending = getPendingTags().size();
-
-        // Count how many tombstones actually mask existing universe tags
-        long effectiveTombstones = getRemovedTags().stream()
-                .filter(backingTags::contains)
-                .count();
-
-        return (int) (baseline + pending - effectiveTombstones);
+        Set<String> removed = getRemovedTags();
+        Set<String> pending = getPendingTags();
+        int count = 0;
+        for (String tag : backingTags) {
+            if (!removed.contains(tag)) {
+                count++;
+            }
+        }
+        for (String tag : pending) {
+            if (!removed.contains(tag) && !backingTags.contains(tag)) {
+                count++;
+            }
+        }
+        return count;
     }
 
     @Override
     public Iterator<String> iterator() {
-        // Composite iterator: Pending Adds + (Universe Tags - Tombstones)
+        // Composite snapshot: Pending Adds + (Universe Tags - Tombstones)
         Set<String> composite = new HashSet<>();
 
-        // Manually copy backing tags since toSet() is not guaranteed to exist on all TagSets
         for (String tag : backingTags) {
             composite.add(tag);
         }
@@ -128,6 +157,30 @@ public class ShadowTagSet extends AbstractSet<String> implements TagSet {
         composite.removeAll(getRemovedTags());
         composite.addAll(getPendingTags());
 
-        return composite.iterator();
+        Iterator<String> delegate = composite.iterator();
+        return new Iterator<String>() {
+            private String lastReturned = null;
+
+            @Override
+            public boolean hasNext() {
+                return delegate.hasNext();
+            }
+
+            @Override
+            public String next() {
+                lastReturned = delegate.next();
+                return lastReturned;
+            }
+
+            @Override
+            public void remove() {
+                if (lastReturned == null) {
+                    throw new IllegalStateException("next() has not been called, or remove() has already been called.");
+                }
+                delegate.remove();
+                ShadowTagSet.this.remove(lastReturned);
+                lastReturned = null;
+            }
+        };
     }
 }

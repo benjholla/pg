@@ -37,10 +37,11 @@ public final class ImmutableEmptyEdgeSet extends AbstractSet<Edge> implements Ed
         return this;
     }
     @Override
-public boolean isMaterialized() {
+    public boolean isMaterialized() {
         return true;
     }
 
+    @Override
     public int size() {
         return 0;
     }
@@ -58,6 +59,26 @@ public boolean isMaterialized() {
     @Override
     public Optional<Edge> one() {
         return Optional.empty();
+    }
+
+    @Override
+    public EdgeSet withAttribute(String attribute) {
+        return this;
+    }
+
+    @Override
+    public EdgeSet withAttribute(String attribute, AttributeValue... values) {
+        return this;
+    }
+
+    @Override
+    public EdgeSet withAnyTag(String... tags) {
+        return this;
+    }
+
+    @Override
+    public EdgeSet withAllTags(String... tags) {
+        return this;
     }
 
     @Override
@@ -92,5 +113,40 @@ public boolean isMaterialized() {
     @Override
     public int[] toIdArray() {
         return new int[0];
+    }
+
+    @Override
+    public boolean add(Edge e) {
+        throw new UnsupportedOperationException("ImmutableEmptyEdgeSet is immutable.");
+    }
+
+    @Override
+    public boolean remove(Object o) {
+        throw new UnsupportedOperationException("ImmutableEmptyEdgeSet is immutable.");
+    }
+
+    @Override
+    public boolean addAll(Collection<? extends Edge> c) {
+        throw new UnsupportedOperationException("ImmutableEmptyEdgeSet is immutable.");
+    }
+
+    @Override
+    public boolean removeAll(Collection<?> c) {
+        throw new UnsupportedOperationException("ImmutableEmptyEdgeSet is immutable.");
+    }
+
+    @Override
+    public boolean retainAll(Collection<?> c) {
+        throw new UnsupportedOperationException("ImmutableEmptyEdgeSet is immutable.");
+    }
+
+    @Override
+    public boolean removeIf(java.util.function.Predicate<? super Edge> filter) {
+        throw new UnsupportedOperationException("ImmutableEmptyEdgeSet is immutable.");
+    }
+
+    @Override
+    public void clear() {
+        throw new UnsupportedOperationException("ImmutableEmptyEdgeSet is immutable.");
     }
 }

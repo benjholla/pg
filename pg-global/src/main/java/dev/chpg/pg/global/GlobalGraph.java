@@ -1,5 +1,6 @@
 package dev.chpg.pg.global;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -26,6 +27,15 @@ public final class GlobalGraph implements Graph, GlobalFactory {
     private Map<Integer, GlobalEdge> edges;
     private Map<Integer, GlobalEdgeSet> inEdges;
     private Map<Integer, GlobalEdgeSet> outEdges;
+
+    private static <T> T[] requireNonNullArray(T[] array, String message) {
+        return Objects.requireNonNull(array, message);
+    }
+
+    private static int safeMapCapacity(long expectedEntries) {
+        long capacity = (long) Math.ceil(expectedEntries / 0.75d) + 1L;
+        return (int) Math.min(Math.max(capacity, 16L), 1L << 30);
+    }
 
     /**
      * Constructs a new empty graph
@@ -84,9 +94,9 @@ public final class GlobalGraph implements Graph, GlobalFactory {
         this.outEdges = new HashMap<>();
     }
 
-    private GlobalGraph(int nodeCapacity, int edgeCapacity) {
-        int nodeMapCapacity = (int) (nodeCapacity / 0.75f) + 1;
-        int edgeMapCapacity = (int) (edgeCapacity / 0.75f) + 1;
+    private GlobalGraph(long nodeCapacity, long edgeCapacity) {
+        int nodeMapCapacity = safeMapCapacity(nodeCapacity);
+        int edgeMapCapacity = safeMapCapacity(edgeCapacity);
         this.nodes = new HashMap<>(nodeMapCapacity);
         this.edges = new HashMap<>(edgeMapCapacity);
         this.inEdges = new HashMap<>(nodeMapCapacity);
@@ -107,8 +117,7 @@ public final class GlobalGraph implements Graph, GlobalFactory {
      * @param nodes the nodes
      */
     public GlobalGraph(Node... nodes) {
-        this(nodes.length, 0);
-        Objects.requireNonNull(nodes, "nodes cannot be null");
+        this(requireNonNullArray(nodes, "nodes cannot be null").length, 0L);
         for (Node n : nodes) { Objects.requireNonNull(n, "nodes elements cannot be null"); }
         for (Node node : nodes) {
             addNode(node);
@@ -137,8 +146,7 @@ public final class GlobalGraph implements Graph, GlobalFactory {
         // only costs a few kilobytes of empty array slots. Under-estimating, on the other hand, means the Map hits
         // its load factor mid-loop, creates a new, larger bucket array, and painstakingly recalculates the hash
         // and shifts every single existing node into the new buckets.
-        this(edges.length * 2, edges.length);
-        Objects.requireNonNull(edges, "edges cannot be null");
+        this((long) requireNonNullArray(edges, "edges cannot be null").length * 2L, edges.length);
         for (Edge edge : edges) { Objects.requireNonNull(edge, "edges elements cannot be null"); }
         for (Edge edge : edges) {
             addEdge(edge);
@@ -152,7 +160,7 @@ public final class GlobalGraph implements Graph, GlobalFactory {
     public GlobalGraph(EdgeSet edges) {
         this();
         Objects.requireNonNull(edges, "edges cannot be null");
-        for(Edge edge : edges) {
+        for (Edge edge : edges) {
             addEdge(edge);
         }
     }
@@ -238,10 +246,16 @@ public final class GlobalGraph implements Graph, GlobalFactory {
     @Override
     public boolean linkAllEdges(Collection<? extends Edge> edges) {
         Objects.requireNonNull(edges, "edges cannot be null");
-        boolean result = false;
         for (Edge edge : edges) {
             Objects.requireNonNull(edge, "edge set elements cannot be null");
+            if (!(edge instanceof GlobalEdge ge)) {
+                throw new IllegalArgumentException("Expected GlobalEdge in GlobalGraph.");
+            }
+            if (!nodes.containsKey(ge.from().id()) || !nodes.containsKey(ge.to().id())) {
+                throw new IllegalArgumentException("Source or target node is not present in the graph.");
+            }
         }
+        boolean result = false;
         for (Edge edge : edges) {
             result |= linkEdge(edge);
         }
@@ -277,11 +291,14 @@ public final class GlobalGraph implements Graph, GlobalFactory {
     @Override
     public boolean addAllNodes(Collection<? extends Node> nodes) {
         Objects.requireNonNull(nodes, "nodes cannot be null");
-        boolean result = false;
-        for(Node node : nodes) {
+        for (Node node : nodes) {
             Objects.requireNonNull(node, "node set elements cannot be null");
+            if (!(node instanceof GlobalNode)) {
+                throw new IllegalArgumentException("Expected GlobalNode in GlobalGraph.");
+            }
         }
-        for(Node node : nodes) {
+        boolean result = false;
+        for (Node node : nodes) {
             result |= addNode(node);
         }
         return result;
@@ -290,11 +307,14 @@ public final class GlobalGraph implements Graph, GlobalFactory {
     @Override
     public boolean addAllEdges(Collection<? extends Edge> edges) {
         Objects.requireNonNull(edges, "edges cannot be null");
-        boolean result = false;
-        for(Edge edge : edges) {
+        for (Edge edge : edges) {
             Objects.requireNonNull(edge, "edge set elements cannot be null");
+            if (!(edge instanceof GlobalEdge)) {
+                throw new IllegalArgumentException("Expected GlobalEdge in GlobalGraph.");
+            }
         }
-        for(Edge edge : edges) {
+        boolean result = false;
+        for (Edge edge : edges) {
             result |= addEdge(edge);
         }
         return result;
@@ -421,14 +441,22 @@ public final class GlobalGraph implements Graph, GlobalFactory {
         return result;
     }
     
+    @Override
     public void clearEdges() {
+        for (GlobalEdgeSet set : inEdges.values()) {
+            set.clear();
+        }
+        for (GlobalEdgeSet set : outEdges.values()) {
+            set.clear();
+        }
+        edges.clear();
+    }
+
+    @Override
+    public void clear() {
         inEdges.clear();
         outEdges.clear();
         edges.clear();
-    }
-    
-    public void clear() {
-        clearEdges();
         nodes.clear();
     }
 
@@ -444,16 +472,17 @@ public final class GlobalGraph implements Graph, GlobalFactory {
     }
 
     @Override
-    public EdgeSet edges(Node node, Direction direction){
-        if(direction == Direction.IN){
-            return getInEdgesToNode(node).map(GlobalEdgeSet::new).orElseGet(GlobalEdgeSet::new);
-        } else if(direction == Direction.OUT){
-            return getOutEdgesFromNode(node).map(GlobalEdgeSet::new).orElseGet(GlobalEdgeSet::new);
-        } else {
-            GlobalEdgeSet edges = getInEdgesToNode(node).map(GlobalEdgeSet::new).orElseGet(GlobalEdgeSet::new);
-            getOutEdgesFromNode(node).ifPresent(edges::addAll);
-            return edges;
-        }
+    public EdgeSet edges(Node node, Direction direction) {
+        Objects.requireNonNull(direction, "direction cannot be null");
+        return switch (direction) {
+            case IN -> getInEdgesToNode(node).map(GlobalEdgeSet::new).orElseGet(GlobalEdgeSet::new);
+            case OUT -> getOutEdgesFromNode(node).map(GlobalEdgeSet::new).orElseGet(GlobalEdgeSet::new);
+            case BOTH -> {
+                GlobalEdgeSet result = getInEdgesToNode(node).map(GlobalEdgeSet::new).orElseGet(GlobalEdgeSet::new);
+                getOutEdgesFromNode(node).ifPresent(result::addAll);
+                yield result;
+            }
+        };
     }
 
     @Override
@@ -550,15 +579,20 @@ public final class GlobalGraph implements Graph, GlobalFactory {
     }
 
     @Override
-    public Graph forwardStep(Node origin){
+    public Graph forwardStep(Node origin) {
         Objects.requireNonNull(origin, "origin cannot be null");
         return forwardStep(singleton(origin));
     }
 
     private void forwardStepCore(NodeSet origin, Graph result) {
-        for(Node node : origin){
-            getOutEdgesFromNode(node).ifPresent(outEdges -> {
-                for(Edge edge : outEdges){
+        for (Node node : origin) {
+            Objects.requireNonNull(node, "origin elements cannot be null");
+            if (!(node instanceof GlobalNode gn) || !nodes.containsKey(gn.id())) {
+                continue;
+            }
+            result.addNode(gn);
+            getOutEdgesFromNode(gn).ifPresent(outEdges -> {
+                for (Edge edge : outEdges) {
                     result.addNode(edge.from());
                     result.addNode(edge.to());
                     result.addEdge(edge);
@@ -568,31 +602,34 @@ public final class GlobalGraph implements Graph, GlobalFactory {
     }
 
     @Override
-    public Graph forwardStep(Graph origin){
+    public Graph forwardStep(Graph origin) {
         Objects.requireNonNull(origin, "origin cannot be null");
-        Graph result = createGraph(origin);
-        forwardStepCore(origin.nodes(), result);
-        return result;
+        return forwardStep(origin.nodes());
     }
 
     @Override
-    public Graph forwardStep(NodeSet origin){
+    public Graph forwardStep(NodeSet origin) {
         Objects.requireNonNull(origin, "origin cannot be null");
-        Graph result = createGraph(origin);
+        Graph result = new GlobalGraph();
         forwardStepCore(origin, result);
         return result;
     }
 
     @Override
-    public Graph reverseStep(Node origin){
+    public Graph reverseStep(Node origin) {
         Objects.requireNonNull(origin, "origin cannot be null");
         return reverseStep(singleton(origin));
     }
 
     private void reverseStepCore(NodeSet origin, Graph result) {
-        for(Node node : origin){
-            getInEdgesToNode(node).ifPresent(inEdges -> {
-                for(Edge edge : inEdges){
+        for (Node node : origin) {
+            Objects.requireNonNull(node, "origin elements cannot be null");
+            if (!(node instanceof GlobalNode gn) || !nodes.containsKey(gn.id())) {
+                continue;
+            }
+            result.addNode(gn);
+            getInEdgesToNode(gn).ifPresent(inEdges -> {
+                for (Edge edge : inEdges) {
                     result.addNode(edge.from());
                     result.addNode(edge.to());
                     result.addEdge(edge);
@@ -602,23 +639,21 @@ public final class GlobalGraph implements Graph, GlobalFactory {
     }
 
     @Override
-    public Graph reverseStep(Graph origin){
+    public Graph reverseStep(Graph origin) {
         Objects.requireNonNull(origin, "origin cannot be null");
-        Graph result = createGraph(origin);
-        reverseStepCore(origin.nodes(), result);
-        return result;
+        return reverseStep(origin.nodes());
     }
 
     @Override
-    public Graph reverseStep(NodeSet origin){
+    public Graph reverseStep(NodeSet origin) {
         Objects.requireNonNull(origin, "origin cannot be null");
-        Graph result = createGraph(origin);
+        Graph result = new GlobalGraph();
         reverseStepCore(origin, result);
         return result;
     }
 
     @Override
-    public Graph union(Node node){
+    public Graph union(Node node) {
         Objects.requireNonNull(node, "node cannot be null");
         Graph union = new GlobalGraph(this.nodes(), this.edges());
         union.addNode(node);
@@ -626,29 +661,30 @@ public final class GlobalGraph implements Graph, GlobalFactory {
     }
 
     @Override
-    public Graph union(Edge edge){
+    public Graph union(Edge edge) {
         Objects.requireNonNull(edge, "edge cannot be null");
         Graph union = new GlobalGraph(this.nodes(), this.edges());
         union.addEdge(edge);
         return union;
     }
 
-
-    private Optional<Integer> topologicalVolume(Graph g) {
+    private Optional<Long> topologicalVolume(Graph g) {
         if (g.nodes().isSizeKnown() && g.edges().isSizeKnown()) {
-            return Optional.of(g.nodes().size() + g.edges().size());
+            return Optional.of((long) g.nodes().size() + (long) g.edges().size());
         }
         return Optional.empty();
     }
 
     @Override
-    public Graph union(Graph graph){
+    public Graph union(Graph graph) {
         Objects.requireNonNull(graph, "graph cannot be null");
 
-        Optional<Integer> thisVol = topologicalVolume(this);
-        Optional<Integer> otherVol = topologicalVolume(graph);
-        if (thisVol.isPresent() && otherVol.isPresent() && thisVol.get() < otherVol.get()) {
-            return graph.union(this);
+        if (graph instanceof GlobalGraph) {
+            Optional<Long> thisVol = topologicalVolume(this);
+            Optional<Long> otherVol = topologicalVolume(graph);
+            if (thisVol.isPresent() && otherVol.isPresent() && thisVol.get() < otherVol.get()) {
+                return graph.union(this);
+            }
         }
 
         Graph union = new GlobalGraph(this.nodes(), this.edges());
@@ -734,17 +770,19 @@ public final class GlobalGraph implements Graph, GlobalFactory {
     }
 
     @Override
-    public Graph intersection(Graph graph){
+    public Graph intersection(Graph graph) {
         Objects.requireNonNull(graph, "graph cannot be null");
 
-        Optional<Integer> thisVol = topologicalVolume(this);
-        Optional<Integer> otherVol = topologicalVolume(graph);
-        if (thisVol.isPresent() && otherVol.isPresent() && thisVol.get() > otherVol.get()) {
-            return graph.intersection(this);
+        if (graph instanceof GlobalGraph) {
+            Optional<Long> thisVol = topologicalVolume(this);
+            Optional<Long> otherVol = topologicalVolume(graph);
+            if (thisVol.isPresent() && otherVol.isPresent() && thisVol.get() > otherVol.get()) {
+                return graph.intersection(this);
+            }
         }
 
         Graph intersection = new GlobalGraph(this.nodes(), this.edges());
-        if(intersection.nodes().isEmpty()) {
+        if (intersection.nodes().isEmpty()) {
             return intersection;
         }
         intersection.retainAllNodes(graph.nodes());
@@ -753,32 +791,32 @@ public final class GlobalGraph implements Graph, GlobalFactory {
     }
 
     @Override
-    public Graph betweenStep(Node from, Node to){
+    public Graph betweenStep(Node from, Node to) {
         Objects.requireNonNull(from, "from cannot be null");
         Objects.requireNonNull(to, "to cannot be null");
         return betweenStep(singleton(from), singleton(to));
     }
 
     @Override
-    public Graph betweenStep(Graph from, Graph to){
+    public Graph betweenStep(Graph from, Graph to) {
         Objects.requireNonNull(from, "from cannot be null");
         Objects.requireNonNull(to, "to cannot be null");
         return betweenStep(from.nodes(), to.nodes());
     }
 
     @Override
-    public Graph betweenStep(NodeSet from, NodeSet to){
+    public Graph betweenStep(NodeSet from, NodeSet to) {
         Objects.requireNonNull(from, "from cannot be null");
         Objects.requireNonNull(to, "to cannot be null");
-        if(from.isEmpty() || to.isEmpty()) {
+        if (from.isEmpty() || to.isEmpty()) {
             return new GlobalGraph();
         }
         Graph forward = forwardStep(from);
-        if(forward.nodes().isEmpty()) {
+        if (forward.nodes().isEmpty()) {
             return new GlobalGraph();
         }
         Graph reverse = reverseStep(to);
-        if(reverse.nodes().isEmpty()) {
+        if (reverse.nodes().isEmpty()) {
             return new GlobalGraph();
         }
         return forward.intersection(reverse);
@@ -802,35 +840,42 @@ public final class GlobalGraph implements Graph, GlobalFactory {
     public Graph between(NodeSet from, NodeSet to) {
         Objects.requireNonNull(from, "from cannot be null");
         Objects.requireNonNull(to, "to cannot be null");
-        if(from.isEmpty() || to.isEmpty()) {
+        if (from.isEmpty() || to.isEmpty()) {
             return new GlobalGraph();
         }
         Graph forward = forward(from);
-        if(forward.nodes().isEmpty()) {
+        if (forward.nodes().isEmpty()) {
             return new GlobalGraph();
         }
         Graph reverse = reverse(to);
-        if(reverse.nodes().isEmpty()) {
+        if (reverse.nodes().isEmpty()) {
             return new GlobalGraph();
         }
         return forward.intersection(reverse);
     }
 
     @Override
-    public Graph forward(Node origin){
+    public Graph forward(Node origin) {
         Objects.requireNonNull(origin, "origin cannot be null");
         return forward(singleton(origin));
     }
 
     private void forwardCore(NodeSet origin, Graph result) {
-        NodeSet frontier = new GlobalNodeSet(origin);
-        while(!frontier.isEmpty()){
-            Node next = frontier.one().get();
-            frontier.remove(next);
+        ArrayDeque<GlobalNode> frontier = new ArrayDeque<>();
+        for (Node node : origin) {
+            Objects.requireNonNull(node, "origin elements cannot be null");
+            if (node instanceof GlobalNode gn && nodes.containsKey(gn.id())) {
+                if (result.addNode(gn)) {
+                    frontier.add(gn);
+                }
+            }
+        }
+        while (!frontier.isEmpty()) {
+            GlobalNode next = frontier.poll();
             getOutEdgesFromNode(next).ifPresent(outEdges -> {
-                for(Edge edge : outEdges){
-                    if(result.addNode(edge.to())){
-                        frontier.add(edge.to());
+                for (Edge edge : outEdges) {
+                    if (result.addNode(edge.to())) {
+                        frontier.add((GlobalNode) edge.to());
                     }
                     result.addEdge(edge);
                 }
@@ -839,36 +884,41 @@ public final class GlobalGraph implements Graph, GlobalFactory {
     }
 
     @Override
-    public Graph forward(Graph origin){
+    public Graph forward(Graph origin) {
         Objects.requireNonNull(origin, "origin cannot be null");
-        Graph result = createGraph(origin);
-        forwardCore(origin.nodes(), result);
-        return result;
+        return forward(origin.nodes());
     }
 
     @Override
-    public Graph forward(NodeSet origin){
+    public Graph forward(NodeSet origin) {
         Objects.requireNonNull(origin, "origin cannot be null");
-        Graph result = createGraph(origin);
+        Graph result = new GlobalGraph();
         forwardCore(origin, result);
         return result;
     }
 
     @Override
-    public Graph reverse(Node origin){
+    public Graph reverse(Node origin) {
         Objects.requireNonNull(origin, "origin cannot be null");
         return reverse(singleton(origin));
     }
 
     private void reverseCore(NodeSet origin, Graph result) {
-        NodeSet frontier = new GlobalNodeSet(origin);
-        while(!frontier.isEmpty()){
-            Node next = frontier.one().get();
-            frontier.remove(next);
+        ArrayDeque<GlobalNode> frontier = new ArrayDeque<>();
+        for (Node node : origin) {
+            Objects.requireNonNull(node, "origin elements cannot be null");
+            if (node instanceof GlobalNode gn && nodes.containsKey(gn.id())) {
+                if (result.addNode(gn)) {
+                    frontier.add(gn);
+                }
+            }
+        }
+        while (!frontier.isEmpty()) {
+            GlobalNode next = frontier.poll();
             getInEdgesToNode(next).ifPresent(inEdges -> {
-                for(Edge edge : inEdges){
-                    if(result.addNode(edge.from())){
-                        frontier.add(edge.from());
+                for (Edge edge : inEdges) {
+                    if (result.addNode(edge.from())) {
+                        frontier.add((GlobalNode) edge.from());
                     }
                     result.addEdge(edge);
                 }
@@ -877,51 +927,53 @@ public final class GlobalGraph implements Graph, GlobalFactory {
     }
 
     @Override
-    public Graph reverse(Graph origin){
+    public Graph reverse(Graph origin) {
         Objects.requireNonNull(origin, "origin cannot be null");
-        Graph result = createGraph(origin);
-        reverseCore(origin.nodes(), result);
-        return result;
+        return reverse(origin.nodes());
     }
 
     @Override
-    public Graph reverse(NodeSet origin){
+    public Graph reverse(NodeSet origin) {
         Objects.requireNonNull(origin, "origin cannot be null");
-        Graph result = createGraph(origin);
+        Graph result = new GlobalGraph();
         reverseCore(origin, result);
         return result;
     }
 
     @Override
-    public Graph induce(Edge edge){
+    public Graph induce(Edge edge) {
         Objects.requireNonNull(edge, "edge cannot be null");
         return induce(singleton(edge));
     }
 
     @Override
-    public Graph induce(Graph graph){
+    public Graph induce(Graph graph) {
         Objects.requireNonNull(graph, "graph cannot be null");
-        EdgeSet inducibleEdges = new GlobalEdgeSet();
-        inducibleEdges.addAll(graph.edges());
-        return induce(inducibleEdges);
+        return induce(graph.edges());
     }
 
     @Override
-    public Graph induce(EdgeSet edges){
+    public Graph induce(EdgeSet edges) {
         Objects.requireNonNull(edges, "edges cannot be null");
         Graph result = createGraph(this);
-        for(Edge edge : edges) {
-            if(result.nodes().contains(edge.from()) && result.nodes().contains(edge.to())) {
-                result.addEdge(edge);
+        for (Edge edge : edges) {
+            Objects.requireNonNull(edge, "edges elements cannot be null");
+            if (edge instanceof GlobalEdge ge
+                    && nodes.containsKey(ge.from().id())
+                    && nodes.containsKey(ge.to().id())) {
+                result.addEdge(ge);
             }
         }
         return result;
     }
 
-
     @Override
     public NodeSet singleton(Node node) {
-        return new GlobalImmutableSingletonNodeSet((GlobalNode) node);
+        Objects.requireNonNull(node, "node cannot be null");
+        if (!(node instanceof GlobalNode gn)) {
+            throw new IllegalArgumentException("Expected GlobalNode in GlobalGraph.");
+        }
+        return new GlobalImmutableSingletonNodeSet(gn);
     }
 
     @Override
@@ -931,7 +983,11 @@ public final class GlobalGraph implements Graph, GlobalFactory {
 
     @Override
     public EdgeSet singleton(Edge edge) {
-        return new GlobalImmutableSingletonEdgeSet((GlobalEdge) edge);
+        Objects.requireNonNull(edge, "edge cannot be null");
+        if (!(edge instanceof GlobalEdge ge)) {
+            throw new IllegalArgumentException("Expected GlobalEdge in GlobalGraph.");
+        }
+        return new GlobalImmutableSingletonEdgeSet(ge);
     }
 
     @Override
@@ -980,6 +1036,7 @@ public final class GlobalGraph implements Graph, GlobalFactory {
 
     @Override
     public int degree(Node node, Direction direction) {
+        Objects.requireNonNull(direction, "direction cannot be null");
         if (!(node instanceof GlobalNode gn) || !nodes.containsKey(gn.id())) {
             return 0; // Silent Ignore
         }

@@ -10,7 +10,10 @@ import java.util.Iterator;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.Spliterator;
+import java.util.Spliterators;
 import java.util.stream.Stream;
+import java.util.stream.StreamSupport;
 
 /**
  * A bitwise-backed, mutable topological viewport into a pg-multiverse Universe.
@@ -21,6 +24,7 @@ public final class UniverseEdgeSet implements EdgeSet, UniverseView {
 
     private final Universe universe;
     private final BitSet activeBits;
+    private long setModCount = 0;
 
     /**
      * Constructs a new UniverseEdgeSet backed by a bit-mask.
@@ -31,6 +35,10 @@ public final class UniverseEdgeSet implements EdgeSet, UniverseView {
     public UniverseEdgeSet(Universe universe, BitSet activeBits) {
         this.universe = Objects.requireNonNull(universe, "Universe cannot be null");
         this.activeBits = Objects.requireNonNull(activeBits, "Active BitSet cannot be null");
+    }
+
+    BitSet copyActiveBits() {
+        return (BitSet) this.activeBits.clone();
     }
 
     @Override
@@ -63,6 +71,11 @@ public final class UniverseEdgeSet implements EdgeSet, UniverseView {
     }
 
     @Override
+    public EdgeSet materialize() {
+        return toImmutable();
+    }
+
+    @Override
     public EdgeSet toImmutable() {
         if (isEmpty()) {
             return EdgeSet.empty();
@@ -88,10 +101,7 @@ public final class UniverseEdgeSet implements EdgeSet, UniverseView {
 
     @Override
     public boolean contains(Object o) {
-        if (this == o) { return true; }
-        if (!(o instanceof UniverseEdge)) { return false; }
-
-        UniverseEdge edge = (UniverseEdge) o;
+        if (!(o instanceof UniverseEdge edge)) { return false; }
 
         if (edge.universe() != this.universe) { return false; }
 
@@ -100,16 +110,18 @@ public final class UniverseEdgeSet implements EdgeSet, UniverseView {
 
     @Override
     public boolean containsAll(Collection<?> c) {
+        Objects.requireNonNull(c, "Collection cannot be null");
         long expectedModCount = this.universe.modCount();
+        long expectedSetModCount = this.setModCount;
         for (Object e : c) {
             if (!contains(e)) {
-                if (this.universe.modCount() != expectedModCount) {
+                if (this.universe.modCount() != expectedModCount || this.setModCount != expectedSetModCount) {
                     throw new java.util.ConcurrentModificationException("Universe engine was modified during bulk operation.");
                 }
                 return false;
             }
         }
-        if (this.universe.modCount() != expectedModCount) {
+        if (this.universe.modCount() != expectedModCount || this.setModCount != expectedSetModCount) {
             throw new java.util.ConcurrentModificationException("Universe engine was modified during bulk operation.");
         }
         return true;
@@ -121,9 +133,10 @@ public final class UniverseEdgeSet implements EdgeSet, UniverseView {
 
     @Override
     public EdgeSet intersect(Collection<? extends Edge> other) {
-        if (other instanceof UniverseEdgeSet && ((UniverseEdgeSet) other).universe == this.universe) {
+        Objects.requireNonNull(other, "other cannot be null");
+        if (other instanceof UniverseEdgeSet otherSet && otherSet.universe == this.universe) {
             BitSet clonedBits = (BitSet) this.activeBits.clone();
-            clonedBits.and(((UniverseEdgeSet) other).activeBits);
+            clonedBits.and(otherSet.activeBits);
             return clonedBits.isEmpty() ? EdgeSet.empty() : new UniverseEdgeSet(this.universe, clonedBits);
         }
 
@@ -136,16 +149,17 @@ public final class UniverseEdgeSet implements EdgeSet, UniverseView {
 
     @Override
     public EdgeSet difference(Collection<? extends Edge> other) {
-        if (other instanceof UniverseEdgeSet && ((UniverseEdgeSet) other).universe == this.universe) {
+        Objects.requireNonNull(other, "other cannot be null");
+        if (other instanceof UniverseEdgeSet otherSet && otherSet.universe == this.universe) {
             BitSet clonedBits = (BitSet) this.activeBits.clone();
-            clonedBits.andNot(((UniverseEdgeSet) other).activeBits);
+            clonedBits.andNot(otherSet.activeBits);
             return clonedBits.isEmpty() ? EdgeSet.empty() : new UniverseEdgeSet(this.universe, clonedBits);
         }
 
         BitSet fallbackBits = (BitSet) this.activeBits.clone();
         for (Edge e : other) {
-            if (e instanceof UniverseEdge && ((UniverseEdge) e).universe() == this.universe) {
-                fallbackBits.clear(e.id());
+            if (e instanceof UniverseEdge uEdge && uEdge.universe() == this.universe) {
+                fallbackBits.clear(uEdge.id());
             }
         }
         return fallbackBits.isEmpty() ? EdgeSet.empty() : new UniverseEdgeSet(this.universe, fallbackBits);
@@ -153,18 +167,18 @@ public final class UniverseEdgeSet implements EdgeSet, UniverseView {
 
     @Override
     public EdgeSet union(Collection<? extends Edge> other) {
-        if (other instanceof UniverseEdgeSet && ((UniverseEdgeSet) other).universe == this.universe) {
+        Objects.requireNonNull(other, "other cannot be null");
+        if (other instanceof UniverseEdgeSet otherSet && otherSet.universe == this.universe) {
             BitSet clonedBits = (BitSet) this.activeBits.clone();
-            clonedBits.or(((UniverseEdgeSet) other).activeBits);
+            clonedBits.or(otherSet.activeBits);
             return new UniverseEdgeSet(this.universe, clonedBits);
         }
 
         BitSet clonedBits = (BitSet) this.activeBits.clone();
         for (Edge e : other) {
-            if (!(e instanceof UniverseEdge)) {
+            if (!(e instanceof UniverseEdge uEdge)) {
                 throw new IllegalArgumentException("Cannot union with foreign edge. Must be a UniverseEdge.");
             }
-            UniverseEdge uEdge = (UniverseEdge) e;
             if (uEdge.universe() != this.universe) {
                 throw new IllegalArgumentException("Cannot union with a UniverseEdge from a different Universe instance.");
             }
@@ -183,11 +197,12 @@ public final class UniverseEdgeSet implements EdgeSet, UniverseView {
         return new Iterator<>() {
             // 1. Capture the timeline
             private final long expectedModCount = universe.modCount();
+            private final long expectedSetModCount = setModCount;
             // 2. Initialize the L1-cached hardware scan
             private int cursor = activeBits.nextSetBit(0);
 
             private void checkForComodification() {
-                if (universe.modCount() != expectedModCount) {
+                if (universe.modCount() != expectedModCount || setModCount != expectedSetModCount) {
                     throw new java.util.ConcurrentModificationException(
                         "Universe engine was modified during EdgeSet iteration."
                     );
@@ -224,9 +239,23 @@ public final class UniverseEdgeSet implements EdgeSet, UniverseView {
         };
     }
 
+    @Override
+    public Spliterator<Edge> spliterator() {
+        return Spliterators.spliterator(
+            iterator(),
+            size(),
+            Spliterator.DISTINCT | Spliterator.NONNULL | Spliterator.ORDERED | Spliterator.SIZED
+        );
+    }
+
+    @Override
     public Stream<Edge> stream() {
-        return this.activeBits.stream()
-                .mapToObj(id -> (Edge) new UniverseEdge(this.universe, id));
+        return StreamSupport.stream(spliterator(), false);
+    }
+
+    @Override
+    public Stream<Edge> parallelStream() {
+        return StreamSupport.stream(spliterator(), true);
     }
 
     @Override
@@ -236,10 +265,11 @@ public final class UniverseEdgeSet implements EdgeSet, UniverseView {
             public Iterator<Integer> iterator() {
                 return new Iterator<Integer>() {
                     private final long expectedModCount = universe.modCount();
+                    private final long expectedSetModCount = setModCount;
                     private int cursor = activeBits.nextSetBit(0);
 
                     private void checkForComodification() {
-                        if (universe.modCount() != expectedModCount) {
+                        if (universe.modCount() != expectedModCount || setModCount != expectedSetModCount) {
                             throw new java.util.ConcurrentModificationException(
                                 "Universe engine was modified during ID set iteration."
                             );
@@ -275,8 +305,8 @@ public final class UniverseEdgeSet implements EdgeSet, UniverseView {
             }
             @Override
             public boolean contains(Object o) {
-                if (!(o instanceof Integer)) { return false; }
-                return activeBits.get((Integer) o);
+                if (!(o instanceof Integer id) || id < 0) { return false; }
+                return activeBits.get(id);
             }
         };
     }
@@ -284,13 +314,14 @@ public final class UniverseEdgeSet implements EdgeSet, UniverseView {
     @Override
     public int[] toIdArray() {
         long expectedModCount = this.universe.modCount();
+        long expectedSetModCount = this.setModCount;
         int size = size();
         int[] result = new int[size];
         int i = 0;
         for (int id = this.activeBits.nextSetBit(0); id >= 0; id = this.activeBits.nextSetBit(id + 1)) {
             result[i++] = id;
         }
-        if (this.universe.modCount() != expectedModCount) {
+        if (this.universe.modCount() != expectedModCount || this.setModCount != expectedSetModCount) {
             throw new java.util.ConcurrentModificationException("Universe engine was modified during bulk operation.");
         }
         return result;
@@ -299,13 +330,14 @@ public final class UniverseEdgeSet implements EdgeSet, UniverseView {
     @Override
     public Object[] toArray() {
         long expectedModCount = this.universe.modCount();
+        long expectedSetModCount = this.setModCount;
         int size = size();
         Object[] result = new Object[size];
         int i = 0;
         for (int id = this.activeBits.nextSetBit(0); id >= 0; id = this.activeBits.nextSetBit(id + 1)) {
             result[i++] = new UniverseEdge(this.universe, id);
         }
-        if (this.universe.modCount() != expectedModCount) {
+        if (this.universe.modCount() != expectedModCount || this.setModCount != expectedSetModCount) {
             throw new java.util.ConcurrentModificationException("Universe engine was modified during bulk operation.");
         }
         return result;
@@ -315,6 +347,7 @@ public final class UniverseEdgeSet implements EdgeSet, UniverseView {
     @SuppressWarnings("unchecked")
     public <T> T[] toArray(T[] a) {
         long expectedModCount = this.universe.modCount();
+        long expectedSetModCount = this.setModCount;
         int size = size();
         T[] result = a.length >= size ? a : (T[]) java.lang.reflect.Array.newInstance(a.getClass().getComponentType(), size);
         int i = 0;
@@ -322,7 +355,7 @@ public final class UniverseEdgeSet implements EdgeSet, UniverseView {
             result[i++] = (T) new UniverseEdge(this.universe, id);
         }
         if (result.length > size) { result[size] = null; }
-        if (this.universe.modCount() != expectedModCount) {
+        if (this.universe.modCount() != expectedModCount || this.setModCount != expectedSetModCount) {
             throw new java.util.ConcurrentModificationException("Universe engine was modified during bulk operation.");
         }
         return result;
@@ -334,32 +367,45 @@ public final class UniverseEdgeSet implements EdgeSet, UniverseView {
 
     @Override
     public boolean add(Edge edge) {
-        if (!(edge instanceof UniverseEdge)) {
+        if (!(edge instanceof UniverseEdge uEdge)) {
             throw new IllegalArgumentException("Cannot add foreign edge. Must be a UniverseEdge.");
         }
-        UniverseEdge uEdge = (UniverseEdge) edge;
         if (uEdge.universe() != this.universe) {
             throw new IllegalArgumentException("Cannot add a UniverseEdge from a different Universe instance.");
         }
 
         boolean isNew = !this.activeBits.get(uEdge.id());
-        this.activeBits.set(uEdge.id());
+        if (isNew) {
+            this.activeBits.set(uEdge.id());
+            this.setModCount++;
+        }
         return isNew;
     }
 
     @Override
     public boolean remove(Object o) {
-        if (!(o instanceof UniverseEdge)) { return false; }
-        UniverseEdge uEdge = (UniverseEdge) o;
+        if (!(o instanceof UniverseEdge uEdge)) { return false; }
         if (uEdge.universe() != this.universe) { return false; }
 
         boolean exists = this.activeBits.get(uEdge.id());
-        this.activeBits.clear(uEdge.id());
+        if (exists) {
+            this.activeBits.clear(uEdge.id());
+            this.setModCount++;
+        }
         return exists;
     }
 
     @Override
     public boolean addAll(Collection<? extends Edge> c) {
+        Objects.requireNonNull(c, "Collection cannot be null");
+        for (Edge e : c) {
+            if (!(e instanceof UniverseEdge uEdge)) {
+                throw new IllegalArgumentException("Cannot add foreign edge. Must be a UniverseEdge.");
+            }
+            if (uEdge.universe() != this.universe) {
+                throw new IllegalArgumentException("Cannot add a UniverseEdge from a different Universe instance.");
+            }
+        }
         boolean modified = false;
         for (Edge e : c) {
             if (this.add(e)) { modified = true; }
@@ -369,6 +415,12 @@ public final class UniverseEdgeSet implements EdgeSet, UniverseView {
 
     @Override
     public boolean removeAll(Collection<?> c) {
+        Objects.requireNonNull(c, "Collection cannot be null");
+        if (c == this) {
+            boolean hadElements = !this.activeBits.isEmpty();
+            clear();
+            return hadElements;
+        }
         boolean modified = false;
         for (Object o : c) {
             if (this.remove(o)) { modified = true; }
@@ -378,20 +430,77 @@ public final class UniverseEdgeSet implements EdgeSet, UniverseView {
 
     @Override
     public boolean retainAll(Collection<?> c) {
+        Objects.requireNonNull(c, "Collection cannot be null");
         BitSet retainMask = new BitSet();
         for (Object o : c) {
-            if (o instanceof UniverseEdge && ((UniverseEdge) o).universe() == this.universe) {
-                retainMask.set(((UniverseEdge) o).id());
+            if (o instanceof UniverseEdge uEdge && uEdge.universe() == this.universe) {
+                retainMask.set(uEdge.id());
             }
         }
 
         int preSize = this.activeBits.cardinality();
         this.activeBits.and(retainMask);
-        return this.activeBits.cardinality() != preSize;
+        boolean modified = this.activeBits.cardinality() != preSize;
+        if (modified) {
+            this.setModCount++;
+        }
+        return modified;
     }
 
     @Override
     public void clear() {
-        this.activeBits.clear();
+        if (!this.activeBits.isEmpty()) {
+            this.activeBits.clear();
+            this.setModCount++;
+        }
+    }
+
+    // =========================================================================
+    // 6. SET EQUALITY, HASHING, AND STRING REPRESENTATION
+    // =========================================================================
+
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) {
+            return true;
+        }
+        if (!(o instanceof Set<?> other)) {
+            return false;
+        }
+        if (other instanceof UniverseEdgeSet otherSet && otherSet.universe == this.universe) {
+            return this.activeBits.equals(otherSet.activeBits);
+        }
+        if (this.size() != other.size()) {
+            return false;
+        }
+        try {
+            return containsAll(other);
+        } catch (ClassCastException | NullPointerException unused) {
+            return false;
+        }
+    }
+
+    @Override
+    public int hashCode() {
+        int h = 0;
+        for (int id = this.activeBits.nextSetBit(0); id >= 0; id = this.activeBits.nextSetBit(id + 1)) {
+            h += Integer.hashCode(id);
+        }
+        return h;
+    }
+
+    @Override
+    public String toString() {
+        StringBuilder sb = new StringBuilder("[");
+        boolean first = true;
+        for (int id = this.activeBits.nextSetBit(0); id >= 0; id = this.activeBits.nextSetBit(id + 1)) {
+            if (!first) {
+                sb.append(", ");
+            }
+            sb.append(new UniverseEdge(this.universe, id));
+            first = false;
+        }
+        sb.append("]");
+        return sb.toString();
     }
 }

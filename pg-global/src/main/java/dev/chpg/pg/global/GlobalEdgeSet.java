@@ -91,6 +91,11 @@ public final class GlobalEdgeSet implements EdgeSet {
     }
 
     @Override
+    public EdgeSet materialize() {
+        return toImmutable();
+    }
+
+    @Override
     public Optional<Edge> one() {
         if (internalSet.isEmpty()) { return Optional.empty(); }
         return Optional.of(internalSet.iterator().next());
@@ -98,10 +103,10 @@ public final class GlobalEdgeSet implements EdgeSet {
 
     @Override
     public EdgeSet intersect(Collection<? extends Edge> other) {
-        GlobalEdgeSet result = new GlobalEdgeSet();
-        if (other == null || other.isEmpty()) {
-            return result.isEmpty() ? EdgeSet.empty() : (result.size() == 1 ? new GlobalImmutableSingletonEdgeSet((GlobalEdge) result.iterator().next()) : result.asSealed());
+        if (other == null || other.isEmpty() || internalSet.isEmpty()) {
+            return EdgeSet.empty();
         }
+        GlobalEdgeSet result = new GlobalEdgeSet();
         for (GlobalEdge edge : internalSet) {
             if (other.contains(edge)) {
                 result.internalSet.add(edge);
@@ -141,7 +146,7 @@ public final class GlobalEdgeSet implements EdgeSet {
         for (GlobalEdge edge : internalSet) {
             ids.add(edge.id());
         }
-        return ids;
+        return java.util.Collections.unmodifiableSet(ids);
     }
 
     @Override
@@ -162,29 +167,23 @@ public final class GlobalEdgeSet implements EdgeSet {
 
     @Override
     public boolean contains(Object obj) {
-        if (!(obj instanceof Edge edge)) { return false; }
-        try {
-            return internalSet.contains(validate(edge));
-        } catch (IllegalArgumentException e) {
-            return false;
-        }
+        if (!(obj instanceof GlobalEdge ge)) { return false; }
+        return internalSet.contains(ge);
     }
 
     @Override
     public boolean remove(Object obj) {
         if (isImmutable) { throw new UnsupportedOperationException("Collection is unmodifiable"); }
-        if (!(obj instanceof Edge edge)) { return false; }
-        try {
-            return internalSet.remove(validate(edge));
-        } catch (IllegalArgumentException e) {
-            return false;
-        }
+        if (!(obj instanceof GlobalEdge ge)) { return false; }
+        return internalSet.remove(ge);
     }
+
     @Override
-public boolean isMaterialized() {
+    public boolean isMaterialized() {
         return true;
     }
 
+    @Override
     public int size() {
         return internalSet.size();
     }
@@ -268,6 +267,11 @@ public boolean isMaterialized() {
     public boolean removeAll(Collection<?> c) {
         if (isImmutable) { throw new UnsupportedOperationException("Collection is unmodifiable"); }
         Objects.requireNonNull(c);
+        if (c == this) {
+            boolean modified = !internalSet.isEmpty();
+            internalSet.clear();
+            return modified;
+        }
         boolean modified = false;
         for (Object obj : c) {
             modified |= this.remove(obj);

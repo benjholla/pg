@@ -3,6 +3,7 @@ package dev.chpg.pg.multiverse.universe;
 import dev.chpg.pg.api.TagSet;
 
 import java.util.AbstractSet;
+import java.util.Collection;
 import java.util.Iterator;
 import java.util.Objects;
 
@@ -34,6 +35,21 @@ public final class UniverseNodeTagProxy extends AbstractSet<String> implements T
     public boolean add(String tag) {
         Objects.requireNonNull(tag, "Tag cannot be null");
         return this.universe.addNodeTag(this.nodeId, tag);
+    }
+
+    @Override
+    public boolean addAll(Collection<? extends String> c) {
+        Objects.requireNonNull(c, "Collection cannot be null");
+        for (String tag : c) {
+            Objects.requireNonNull(tag, "Tag cannot be null");
+        }
+        boolean modified = false;
+        for (String tag : c) {
+            if (add(tag)) {
+                modified = true;
+            }
+        }
+        return modified;
     }
 
     @Override

@@ -62,14 +62,9 @@ public final class UniverseImmutableSingletonNodeSet extends AbstractSet<Node> i
 
     @Override
     public boolean contains(Object o) {
-        if (this == o) {
-            return true;
-        }
-        if (!(o instanceof UniverseNode)) {
+        if (!(o instanceof UniverseNode uNode)) {
             return false;
         }
-
-        UniverseNode uNode = (UniverseNode) o;
 
         // Strictly enforce engine boundaries using CPU pointer equality
         return uNode.universe() == this.universe() && uNode.id() == this.element.id();
@@ -85,10 +80,22 @@ public final class UniverseImmutableSingletonNodeSet extends AbstractSet<Node> i
         return Optional.of(element);
     }
 
+    private boolean containsNativeMatch(Collection<? extends Node> other) {
+        if (other instanceof UniverseView view) {
+            return view.universe() == this.universe() && other.contains(element);
+        }
+        for (Node n : other) {
+            if (contains(n)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     @Override
     public NodeSet intersect(Collection<? extends Node> other) {
-        java.util.Objects.requireNonNull(other, "other cannot be null");
-        if (other.contains(element)) {
+        Objects.requireNonNull(other, "other cannot be null");
+        if (containsNativeMatch(other)) {
             return this;
         }
         return NodeSet.empty();
@@ -96,8 +103,8 @@ public final class UniverseImmutableSingletonNodeSet extends AbstractSet<Node> i
 
     @Override
     public NodeSet difference(Collection<? extends Node> other) {
-        java.util.Objects.requireNonNull(other, "other cannot be null");
-        if (other.contains(element)) {
+        Objects.requireNonNull(other, "other cannot be null");
+        if (containsNativeMatch(other)) {
             return NodeSet.empty();
         }
         return this;
