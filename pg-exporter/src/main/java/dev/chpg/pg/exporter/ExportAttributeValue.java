@@ -1,5 +1,8 @@
 package dev.chpg.pg.exporter;
 
+import java.util.Arrays;
+import java.util.Objects;
+
 /**
  * Represents a strongly-typed attribute value for export.
  * <p>
@@ -16,7 +19,7 @@ public final class ExportAttributeValue {
     /**
      * Enumerates the supported attribute data types and their binary markers.
      */
-    // The byte IDs must perfectly match your Java 17 pg-io reader specification
+    // The byte IDs must perfectly match the pg-io reader specification
     public enum Type {
         /** String type marker. */
         STRING((byte) 0),
@@ -33,15 +36,18 @@ public final class ExportAttributeValue {
 
         /** The binary type marker. */
         public final byte marker;
-        Type(byte marker) { this.marker = marker; }
+
+        Type(byte marker) {
+            this.marker = marker;
+        }
     }
 
     private final Type type;
     private final Object value;
 
     private ExportAttributeValue(Type type, Object value) {
-        this.type = type;
-        this.value = value;
+        this.type = Objects.requireNonNull(type, "Type cannot be null");
+        this.value = Objects.requireNonNull(value, "Value cannot be null");
     }
 
     /**
@@ -49,24 +55,35 @@ public final class ExportAttributeValue {
      *
      * @return the type
      */
-    public Type getType() { return type; }
+    public Type getType() {
+        return type;
+    }
 
     /**
-     * Returns the raw value payload.
+     * Returns the raw value payload. For {@link Type#BYTE_ARRAY}, a defensive copy is returned.
      *
      * @return the value payload
      */
-    public Object getValue() { return value; }
+    public Object getValue() {
+        if (type == Type.BYTE_ARRAY) {
+            return ((byte[]) value).clone();
+        }
+        return value;
+    }
 
     // Static Factories (Provides a fluent, record-like feel for the adapter author)
 
     /**
      * Creates an export attribute value for a string.
      *
-     * @param val the string value
+     * @param val the string value (must not be null)
      * @return a typed export attribute value
+     * @throws NullPointerException if {@code val} is null
      */
-    public static ExportAttributeValue ofString(String val) { return new ExportAttributeValue(Type.STRING, val); }
+    public static ExportAttributeValue ofString(String val) {
+        Objects.requireNonNull(val, "String value cannot be null");
+        return new ExportAttributeValue(Type.STRING, val);
+    }
 
     /**
      * Creates an export attribute value for an integer.
@@ -74,7 +91,9 @@ public final class ExportAttributeValue {
      * @param val the integer value
      * @return a typed export attribute value
      */
-    public static ExportAttributeValue ofInt(int val) { return new ExportAttributeValue(Type.INTEGER, val); }
+    public static ExportAttributeValue ofInt(int val) {
+        return new ExportAttributeValue(Type.INTEGER, val);
+    }
 
     /**
      * Creates an export attribute value for a long.
@@ -82,7 +101,9 @@ public final class ExportAttributeValue {
      * @param val the long value
      * @return a typed export attribute value
      */
-    public static ExportAttributeValue ofLong(long val) { return new ExportAttributeValue(Type.LONG, val); }
+    public static ExportAttributeValue ofLong(long val) {
+        return new ExportAttributeValue(Type.LONG, val);
+    }
 
     /**
      * Creates an export attribute value for a boolean.
@@ -90,7 +111,9 @@ public final class ExportAttributeValue {
      * @param val the boolean value
      * @return a typed export attribute value
      */
-    public static ExportAttributeValue ofBoolean(boolean val) { return new ExportAttributeValue(Type.BOOLEAN, val); }
+    public static ExportAttributeValue ofBoolean(boolean val) {
+        return new ExportAttributeValue(Type.BOOLEAN, val);
+    }
 
     /**
      * Creates an export attribute value for a double.
@@ -98,13 +121,51 @@ public final class ExportAttributeValue {
      * @param val the double value
      * @return a typed export attribute value
      */
-    public static ExportAttributeValue ofDouble(double val) { return new ExportAttributeValue(Type.DOUBLE, val); }
+    public static ExportAttributeValue ofDouble(double val) {
+        return new ExportAttributeValue(Type.DOUBLE, val);
+    }
 
     /**
      * Creates an export attribute value for a byte array.
+     * The supplied array is defensively copied to preserve immutability.
      *
-     * @param val the byte array value
+     * @param val the byte array value (must not be null)
      * @return a typed export attribute value
+     * @throws NullPointerException if {@code val} is null
      */
-    public static ExportAttributeValue ofByteArray(byte[] val) { return new ExportAttributeValue(Type.BYTE_ARRAY, val); }
+    public static ExportAttributeValue ofByteArray(byte[] val) {
+        Objects.requireNonNull(val, "Byte array value cannot be null");
+        return new ExportAttributeValue(Type.BYTE_ARRAY, val.clone());
+    }
+
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) {
+            return true;
+        }
+        if (!(o instanceof ExportAttributeValue)) {
+            return false;
+        }
+        ExportAttributeValue that = (ExportAttributeValue) o;
+        if (this.type != that.type) {
+            return false;
+        }
+        if (this.type == Type.BYTE_ARRAY) {
+            return Arrays.equals((byte[]) this.value, (byte[]) that.value);
+        }
+        return Objects.equals(this.value, that.value);
+    }
+
+    @Override
+    public int hashCode() {
+        int result = type.hashCode();
+        int valueHash = (type == Type.BYTE_ARRAY) ? Arrays.hashCode((byte[]) value) : value.hashCode();
+        return 31 * result + valueHash;
+    }
+
+    @Override
+    public String toString() {
+        String rendered = (type == Type.BYTE_ARRAY) ? Arrays.toString((byte[]) value) : String.valueOf(value);
+        return "ExportAttributeValue{type=" + type + ", value=" + rendered + "}";
+    }
 }

@@ -20,9 +20,9 @@ import dev.chpg.pg.api.EdgeSet;
  * <p>
  * <b>What it represents:</b> A read-only projection of the graph's internal adjacency edges.
  * <p>
- * <b>Why it exists:</b> It provides a dynamic window into the structural state of the graph without exposing the underlying primitive arrays or risking external corruption.
+ * <b>Why it exists:</b> It provides a dynamic window into the structural state of the graph without exposing the underlying edge registry map or risking external corruption.
  * <p>
- * <b>When to use it:</b> It is used internally by the core graph engine to satisfy traversal queries (like {@code forwardStep()}) securely.
+ * <b>When to use it:</b> It is returned by {@link GlobalGraph#edges()} to expose the live edge set securely.
  * <p>
  * <b>Common usage patterns:</b> Users iterate through this set or spawn immutable snapshots from it to begin processing an edge collection.
  * <p>
@@ -62,6 +62,11 @@ public class GlobalUnmodifiableLiveEdgeSet implements EdgeSet {
     }
 
     @Override
+    public EdgeSet materialize() {
+        return toImmutable();
+    }
+
+    @Override
     public Optional<Edge> one() {
         if (edges.isEmpty()) { return Optional.empty(); }
         return Optional.of(edges.values().iterator().next());
@@ -70,16 +75,16 @@ public class GlobalUnmodifiableLiveEdgeSet implements EdgeSet {
     @Override
     public EdgeSet intersect(Collection<? extends Edge> other) {
         java.util.Objects.requireNonNull(other, "other cannot be null");
-        GlobalEdgeSet result = new GlobalEdgeSet();
-        if (other.isEmpty()) {
-            return result.size() == 1 ? new GlobalImmutableSingletonEdgeSet((GlobalEdge) result.iterator().next()) : result.asSealed();
+        if (other.isEmpty() || edges.isEmpty()) {
+            return EdgeSet.empty();
         }
+        GlobalEdgeSet result = new GlobalEdgeSet();
         for (GlobalEdge edge : edges.values()) {
             if (other.contains(edge)) {
                 result.add(edge);
             }
         }
-        return result.size() == 1 ? new GlobalImmutableSingletonEdgeSet((GlobalEdge) result.iterator().next()) : result.asSealed();
+        return result.isEmpty() ? EdgeSet.empty() : (result.size() == 1 ? new GlobalImmutableSingletonEdgeSet((GlobalEdge) result.iterator().next()) : result.asSealed());
     }
 
     @Override
@@ -91,19 +96,20 @@ public class GlobalUnmodifiableLiveEdgeSet implements EdgeSet {
                 result.add(edge);
             }
         }
-        return result.size() == 1 ? new GlobalImmutableSingletonEdgeSet((GlobalEdge) result.iterator().next()) : result.asSealed();
+        return result.isEmpty() ? EdgeSet.empty() : (result.size() == 1 ? new GlobalImmutableSingletonEdgeSet((GlobalEdge) result.iterator().next()) : result.asSealed());
     }
 
     @Override
     public EdgeSet union(Collection<? extends Edge> other) {
         java.util.Objects.requireNonNull(other, "other cannot be null");
-        GlobalEdgeSet result = new GlobalEdgeSet(); result.addAll(edges.values());
+        GlobalEdgeSet result = new GlobalEdgeSet();
+        result.addAll(edges.values());
         for (Edge e : other) {
             if (e instanceof GlobalEdge) {
                 result.add(e);
             }
         }
-        return result.size() == 1 ? new GlobalImmutableSingletonEdgeSet((GlobalEdge) result.iterator().next()) : result.asSealed();
+        return result.isEmpty() ? EdgeSet.empty() : (result.size() == 1 ? new GlobalImmutableSingletonEdgeSet((GlobalEdge) result.iterator().next()) : result.asSealed());
     }
 
     @Override
@@ -216,10 +222,9 @@ public boolean isMaterialized() {
         edges.values().forEach(action);
     }
 
-    @SuppressWarnings("unchecked")
     @Override
     public Spliterator<Edge> spliterator() {
-        return (Spliterator<Edge>) (Spliterator<?>) edges.values().spliterator();
+        return java.util.Spliterators.spliterator(edges.values(), Spliterator.DISTINCT | Spliterator.NONNULL);
     }
 
     @Override
@@ -232,16 +237,14 @@ public boolean isMaterialized() {
         throw new UnsupportedOperationException();
     }
 
-    @SuppressWarnings("unchecked")
     @Override
     public Stream<Edge> stream() {
-        return (Stream<Edge>) (Stream<?>) edges.values().stream();
+        return java.util.stream.StreamSupport.stream(spliterator(), false);
     }
 
-    @SuppressWarnings("unchecked")
     @Override
     public Stream<Edge> parallelStream() {
-        return (Stream<Edge>) (Stream<?>) edges.values().parallelStream();
+        return java.util.stream.StreamSupport.stream(spliterator(), true);
     }
 
     @Override

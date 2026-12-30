@@ -66,8 +66,7 @@ public final class UniverseGraph implements Graph, UniverseView {
 
     @Override
     public Optional<Node> node(int id) {
-        if (id >= 0 && this.activeNodes.get(id)) {
-            // Note: Assumes UniverseNode flyweight exists
+        if (id > 0 && this.activeNodes.get(id)) {
             return Optional.of(new UniverseNode(this.universe, id));
         }
         return Optional.empty();
@@ -75,8 +74,7 @@ public final class UniverseGraph implements Graph, UniverseView {
 
     @Override
     public Optional<Edge> edge(int id) {
-        if (id >= 0 && this.activeEdges.get(id)) {
-            // Note: Assumes UniverseEdge flyweight exists
+        if (id > 0 && this.activeEdges.get(id)) {
             return Optional.of(new UniverseEdge(this.universe, id));
         }
         return Optional.empty();
@@ -112,6 +110,9 @@ public final class UniverseGraph implements Graph, UniverseView {
         if (!(edge instanceof UniverseEdge ue) || ue.universe() != this.universe) {
             throw new IllegalArgumentException("Edge must belong to this Universe.");
         }
+        if (!this.universe.hasEdge(ue.id())) {
+            throw new IllegalArgumentException("Edge does not exist in this Universe: " + ue.id());
+        }
         boolean changed = false;
         // Auto-vivify terminal nodes
         changed |= addNode(ue.from());
@@ -124,6 +125,9 @@ public final class UniverseGraph implements Graph, UniverseView {
     public boolean linkEdge(Edge edge) {
         if (!(edge instanceof UniverseEdge ue) || ue.universe() != this.universe) {
             throw new IllegalArgumentException("Edge must belong to this Universe.");
+        }
+        if (!this.universe.hasEdge(ue.id())) {
+            throw new IllegalArgumentException("Edge does not exist in this Universe: " + ue.id());
         }
 
         int sourceId = this.universe.edgeSource(ue.id());
@@ -139,22 +143,33 @@ public final class UniverseGraph implements Graph, UniverseView {
         return true;
     }
 
+    private void unmaskIncidentEdges(int nodeId) {
+        int[] out = this.universe.outboundEdges(nodeId);
+        if (out != null) {
+            for (int edgeId : out) {
+                this.activeEdges.clear(edgeId);
+            }
+        }
+        int[] in = this.universe.inboundEdges(nodeId);
+        if (in != null) {
+            for (int edgeId : in) {
+                this.activeEdges.clear(edgeId);
+            }
+        }
+    }
+
     @Override
     public boolean removeNode(Node node) {
         if (!(node instanceof UniverseNode un) || un.universe() != this.universe) { return false; }
         if (!this.activeNodes.get(un.id())) { return false; }
 
+        long expectedModCount = this.universe.modCount();
         // 1. Unmask the node
         this.activeNodes.clear(un.id());
 
-        // 2. Cascade: Unmask all incident edges using the Engine Adjacency Matrices
-        // Since Universe doesn't maintain incident edge arrays directly, we must scan the active edges
-        // and remove those connected to the node being removed.
-        for (int edgeId = this.activeEdges.nextSetBit(0); edgeId >= 0; edgeId = this.activeEdges.nextSetBit(edgeId + 1)) {
-            if (this.universe.edgeSource(edgeId) == un.id() || this.universe.edgeTarget(edgeId) == un.id()) {
-                this.activeEdges.clear(edgeId);
-            }
-        }
+        // 2. Cascade: Unmask all incident edges in O(deg(v)) via the Engine Adjacency Matrices
+        unmaskIncidentEdges(un.id());
+        checkTopologyState(expectedModCount);
 
         return true;
     }
@@ -174,6 +189,12 @@ public final class UniverseGraph implements Graph, UniverseView {
 
     @Override
     public boolean addAllNodes(Collection<? extends Node> nodes) {
+        Objects.requireNonNull(nodes, "Nodes cannot be null");
+        for (Node n : nodes) {
+            if (!(n instanceof UniverseNode un) || un.universe() != this.universe) {
+                throw new IllegalArgumentException("Node must belong to this Universe.");
+            }
+        }
         boolean changed = false;
         for (Node n : nodes) { changed |= addNode(n); }
         return changed;
@@ -181,6 +202,12 @@ public final class UniverseGraph implements Graph, UniverseView {
 
     @Override
     public boolean addAllEdges(Collection<? extends Edge> edges) {
+        Objects.requireNonNull(edges, "Edges cannot be null");
+        for (Edge e : edges) {
+            if (!(e instanceof UniverseEdge ue) || ue.universe() != this.universe || !this.universe.hasEdge(ue.id())) {
+                throw new IllegalArgumentException("Edge must exist in this Universe.");
+            }
+        }
         boolean changed = false;
         for (Edge e : edges) { changed |= addEdge(e); }
         return changed;
@@ -188,6 +215,17 @@ public final class UniverseGraph implements Graph, UniverseView {
 
     @Override
     public boolean linkAllEdges(Collection<? extends Edge> edges) {
+        Objects.requireNonNull(edges, "Edges cannot be null");
+        for (Edge e : edges) {
+            if (!(e instanceof UniverseEdge ue) || ue.universe() != this.universe || !this.universe.hasEdge(ue.id())) {
+                throw new IllegalArgumentException("Edge must exist in this Universe.");
+            }
+            int sourceId = this.universe.edgeSource(ue.id());
+            int targetId = this.universe.edgeTarget(ue.id());
+            if (!this.activeNodes.get(sourceId) || !this.activeNodes.get(targetId)) {
+                throw new IllegalArgumentException("Source or target node is not present in the graph viewport.");
+            }
+        }
         boolean changed = false;
         for (Edge e : edges) { changed |= linkEdge(e); }
         return changed;
@@ -195,6 +233,7 @@ public final class UniverseGraph implements Graph, UniverseView {
 
     @Override
     public boolean removeAllNodes(Collection<? extends Node> nodes) {
+        Objects.requireNonNull(nodes, "Nodes cannot be null");
         boolean changed = false;
         for (Node n : nodes) { changed |= removeNode(n); }
         return changed;
@@ -202,6 +241,7 @@ public final class UniverseGraph implements Graph, UniverseView {
 
     @Override
     public boolean removeAllEdges(Collection<? extends Edge> edges) {
+        Objects.requireNonNull(edges, "Edges cannot be null");
         boolean changed = false;
         for (Edge e : edges) { changed |= removeEdge(e); }
         return changed;
@@ -209,6 +249,8 @@ public final class UniverseGraph implements Graph, UniverseView {
 
     @Override
     public boolean retainAllNodes(Collection<? extends Node> nodes) {
+        Objects.requireNonNull(nodes, "Nodes cannot be null");
+        long expectedModCount = this.universe.modCount();
         boolean changed = false;
         BitSet keep = new BitSet();
 
@@ -222,14 +264,17 @@ public final class UniverseGraph implements Graph, UniverseView {
         toRemove.andNot(keep);
 
         for (int i = toRemove.nextSetBit(0); i >= 0; i = toRemove.nextSetBit(i + 1)) {
-            // Leverage the single remove method to correctly process the cascading edges
-            changed |= removeNode(new UniverseNode(this.universe, i));
+            this.activeNodes.clear(i);
+            unmaskIncidentEdges(i);
+            changed = true;
         }
+        checkTopologyState(expectedModCount);
         return changed;
     }
 
     @Override
     public boolean retainAllEdges(Collection<? extends Edge> edges) {
+        Objects.requireNonNull(edges, "Edges cannot be null");
         boolean changed = false;
         BitSet keep = new BitSet();
 
@@ -304,6 +349,7 @@ public final class UniverseGraph implements Graph, UniverseView {
      * Clears any orphaned edges to enforce structural graph invariants.
      */
     private void scrubOrphanedEdges() {
+        long expectedModCount = this.universe.modCount();
         for (int edgeId = this.activeEdges.nextSetBit(0); edgeId >= 0; edgeId = this.activeEdges.nextSetBit(edgeId + 1)) {
             int sourceId = this.universe.edgeSource(edgeId);
             int targetId = this.universe.edgeTarget(edgeId);
@@ -312,6 +358,7 @@ public final class UniverseGraph implements Graph, UniverseView {
                 this.activeEdges.clear(edgeId);
             }
         }
+        checkTopologyState(expectedModCount);
     }
 
     // =========================================================================
@@ -474,6 +521,7 @@ public final class UniverseGraph implements Graph, UniverseView {
 
     @Override
     public EdgeSet edges(Node node, Direction direction) {
+        Objects.requireNonNull(direction, "Direction cannot be null");
         UniverseNode un = validateLineage(node);
         long expectedModCount = this.universe.modCount();
         BitSet result = new BitSet();
@@ -625,6 +673,7 @@ public final class UniverseGraph implements Graph, UniverseView {
 
     @Override
     public int degree(Node node, Direction direction) {
+        Objects.requireNonNull(direction, "Direction cannot be null");
         UniverseNode un = validateLineage(node);
         if (!this.activeNodes.get(un.id())) { return 0; }
 
@@ -980,16 +1029,20 @@ public final class UniverseGraph implements Graph, UniverseView {
     public Graph induce(Edge edge) {
         Objects.requireNonNull(edge, "Edge cannot be null");
         UniverseEdge ue = validateLineage(edge);
+        long expectedModCount = this.universe.modCount();
         BitSet newNodes = (BitSet) this.activeNodes.clone();
-        BitSet newEdges = new BitSet();
+        BitSet newEdges = (BitSet) this.activeEdges.clone();
 
-        int sourceId = this.universe.edgeSource(ue.id());
-        int targetId = this.universe.edgeTarget(ue.id());
+        if (this.universe.hasEdge(ue.id())) {
+            int sourceId = this.universe.edgeSource(ue.id());
+            int targetId = this.universe.edgeTarget(ue.id());
 
-        if (this.activeNodes.get(sourceId) && this.activeNodes.get(targetId)) {
-            newEdges.set(ue.id());
+            if (this.activeNodes.get(sourceId) && this.activeNodes.get(targetId)) {
+                newEdges.set(ue.id());
+            }
         }
 
+        checkTopologyState(expectedModCount);
         return new UniverseGraph(this.universe, newNodes, newEdges);
     }
 
@@ -997,11 +1050,15 @@ public final class UniverseGraph implements Graph, UniverseView {
     public Graph induce(Graph graph) {
         Objects.requireNonNull(graph, "Graph cannot be null");
         UniverseGraph other = validateLineage(graph);
+        long expectedModCount = this.universe.modCount();
         BitSet newNodes = (BitSet) this.activeNodes.clone();
-        BitSet newEdges = new BitSet();
+        BitSet newEdges = (BitSet) this.activeEdges.clone();
 
         // Fast-path: Directly iterate the other graph's BitSet mask
         for (int edgeId = other.activeEdges.nextSetBit(0); edgeId >= 0; edgeId = other.activeEdges.nextSetBit(edgeId + 1)) {
+            if (!this.universe.hasEdge(edgeId)) {
+                continue;
+            }
             int sourceId = this.universe.edgeSource(edgeId);
             int targetId = this.universe.edgeTarget(edgeId);
 
@@ -1010,19 +1067,21 @@ public final class UniverseGraph implements Graph, UniverseView {
             }
         }
 
+        checkTopologyState(expectedModCount);
         return new UniverseGraph(this.universe, newNodes, newEdges);
     }
 
     @Override
     public Graph induce(EdgeSet edges) {
         Objects.requireNonNull(edges, "EdgeSet cannot be null");
+        long expectedModCount = this.universe.modCount();
         BitSet newNodes = (BitSet) this.activeNodes.clone();
-        BitSet newEdges = new BitSet();
+        BitSet newEdges = (BitSet) this.activeEdges.clone();
 
         // Slow-path: Iterate the generic EdgeSet interface
         for (Edge e : edges) {
             Objects.requireNonNull(e, "Edge cannot be null");
-            if (e instanceof UniverseEdge ue && ue.universe() == this.universe) {
+            if (e instanceof UniverseEdge ue && ue.universe() == this.universe && this.universe.hasEdge(ue.id())) {
                 int sourceId = this.universe.edgeSource(ue.id());
                 int targetId = this.universe.edgeTarget(ue.id());
 
@@ -1032,6 +1091,7 @@ public final class UniverseGraph implements Graph, UniverseView {
             }
         }
 
+        checkTopologyState(expectedModCount);
         return new UniverseGraph(this.universe, newNodes, newEdges);
     }
 }

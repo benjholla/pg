@@ -62,14 +62,9 @@ public final class UniverseImmutableSingletonEdgeSet extends AbstractSet<Edge> i
 
     @Override
     public boolean contains(Object o) {
-        if (this == o) {
-            return true;
-        }
-        if (!(o instanceof UniverseEdge)) {
+        if (!(o instanceof UniverseEdge uEdge)) {
             return false;
         }
-
-        UniverseEdge uEdge = (UniverseEdge) o;
 
         // Strictly enforce engine boundaries using CPU pointer equality
         return uEdge.universe() == this.universe() && uEdge.id() == this.element.id();
@@ -85,10 +80,22 @@ public final class UniverseImmutableSingletonEdgeSet extends AbstractSet<Edge> i
         return Optional.of(element);
     }
 
+    private boolean containsNativeMatch(Collection<? extends Edge> other) {
+        if (other instanceof UniverseView view) {
+            return view.universe() == this.universe() && other.contains(element);
+        }
+        for (Edge e : other) {
+            if (contains(e)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     @Override
     public EdgeSet intersect(Collection<? extends Edge> other) {
-        java.util.Objects.requireNonNull(other, "other cannot be null");
-        if (other.contains(element)) {
+        Objects.requireNonNull(other, "other cannot be null");
+        if (containsNativeMatch(other)) {
             return this;
         }
         return EdgeSet.empty();
@@ -96,8 +103,8 @@ public final class UniverseImmutableSingletonEdgeSet extends AbstractSet<Edge> i
 
     @Override
     public EdgeSet difference(Collection<? extends Edge> other) {
-        java.util.Objects.requireNonNull(other, "other cannot be null");
-        if (other.contains(element)) {
+        Objects.requireNonNull(other, "other cannot be null");
+        if (containsNativeMatch(other)) {
             return EdgeSet.empty();
         }
         return this;

@@ -4,6 +4,7 @@ import dev.chpg.pg.api.AttributeMap;
 import dev.chpg.pg.api.AttributeValue;
 
 import java.util.AbstractMap;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -44,6 +45,53 @@ public final class UniverseNodeAttributeProxy extends AbstractMap<String, Attrib
         Objects.requireNonNull(key, "Attribute key cannot be null");
         Objects.requireNonNull(value, "Attribute value cannot be null");
         return this.universe.setNodeAttribute(this.nodeId, key, value);
+    }
+
+    @Override
+    public void putAll(Map<? extends String, ? extends AttributeValue> m) {
+        Objects.requireNonNull(m, "Map cannot be null");
+        for (Entry<? extends String, ? extends AttributeValue> entry : m.entrySet()) {
+            Objects.requireNonNull(entry.getKey(), "Attribute key cannot be null");
+            Objects.requireNonNull(entry.getValue(), "Attribute value cannot be null");
+        }
+        for (Entry<? extends String, ? extends AttributeValue> entry : m.entrySet()) {
+            put(entry.getKey(), entry.getValue());
+        }
+    }
+
+    @Override
+    public AttributeValue putIfAbsent(String key, AttributeValue value) {
+        Objects.requireNonNull(key, "Attribute key cannot be null");
+        Objects.requireNonNull(value, "Attribute value cannot be null");
+        AttributeValue existing = get(key);
+        if (existing == null) {
+            put(key, value);
+        }
+        return existing;
+    }
+
+    @Override
+    public boolean replace(String key, AttributeValue oldValue, AttributeValue newValue) {
+        Objects.requireNonNull(key, "Attribute key cannot be null");
+        Objects.requireNonNull(oldValue, "Old attribute value cannot be null");
+        Objects.requireNonNull(newValue, "New attribute value cannot be null");
+        AttributeValue current = get(key);
+        if (!Objects.equals(current, oldValue)) {
+            return false;
+        }
+        put(key, newValue);
+        return true;
+    }
+
+    @Override
+    public AttributeValue replace(String key, AttributeValue value) {
+        Objects.requireNonNull(key, "Attribute key cannot be null");
+        Objects.requireNonNull(value, "Attribute value cannot be null");
+        AttributeValue current = get(key);
+        if (current != null) {
+            put(key, value);
+        }
+        return current;
     }
 
     // --- Interface Primitive Overloads ---

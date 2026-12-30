@@ -27,8 +27,16 @@ public class ShadowNode implements Node, UniverseView {
      * @param backingNode the backing universe node
      */
     public ShadowNode(EphemeralGraph context, UniverseNode backingNode) {
-        this.transactionContext = context;
-        this.backingNode = backingNode;
+        this.transactionContext = java.util.Objects.requireNonNull(context, "Transaction context cannot be null");
+        this.backingNode = java.util.Objects.requireNonNull(backingNode, "Backing node cannot be null");
+    }
+
+    /**
+     * Gets the backing universe node.
+     * @return the universe node
+     */
+    public UniverseNode backingNode() {
+        return backingNode;
     }
 
     @Override

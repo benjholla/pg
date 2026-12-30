@@ -23,6 +23,11 @@ public enum MultiverseIdGenerator {
      * @return a unique integer universe ID
      */
     public int createUniverseId() {
-        return nextUniverseId.getAndIncrement();
+        return nextUniverseId.getAndUpdate(curr -> {
+            if (curr == Integer.MAX_VALUE) {
+                throw new IllegalStateException("Universe ID space exhausted.");
+            }
+            return curr + 1;
+        });
     }
 }

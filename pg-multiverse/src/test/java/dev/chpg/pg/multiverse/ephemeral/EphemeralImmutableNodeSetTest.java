@@ -21,8 +21,9 @@ public class EphemeralImmutableNodeSetTest {
     @Test
     public void testUnsupportedOperations() {
         EphemeralNodeSet internalSet = new EphemeralNodeSet();
-        EphemeralImmutableNodeSet set = new EphemeralImmutableNodeSet(internalSet);
         Node n = factory.createNode();
+        internalSet.add(n);
+        EphemeralImmutableNodeSet set = new EphemeralImmutableNodeSet(internalSet);
 
         assertThrows(UnsupportedOperationException.class, () -> set.add(n));
         assertThrows(UnsupportedOperationException.class, () -> set.remove(n));
@@ -32,7 +33,8 @@ public class EphemeralImmutableNodeSetTest {
         assertThrows(UnsupportedOperationException.class, () -> set.retainAll(Collections.singletonList(n)));
         assertThrows(UnsupportedOperationException.class, () -> set.removeIf(x -> true));
 
-        internalSet.add(n);
+        internalSet.clear();
+        assertEquals(1, set.size());
         assertThrows(UnsupportedOperationException.class, () -> {
             var it = set.iterator();
             it.next();

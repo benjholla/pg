@@ -130,7 +130,7 @@ public interface Graph {
     public boolean removeNode(Node node);
 
     /**
-     * Remove a edge from the graph if the given node exists in this graph
+     * Remove an edge from the graph if the given edge exists in this graph
      * 
      * @return Returns true if the graph changed as a result of the operation
      * @param edge the edge
@@ -190,16 +190,16 @@ public interface Graph {
     public void clear();
 
     /**
-     * Return an immutable set of nodes in the graph
+     * Returns an unmodifiable view of the nodes in this graph.
      *
-     * @return an immutable set of nodes
+     * @return an unmodifiable set of nodes
      */
     public NodeSet nodes();
 
     /**
-     * Return an immutable set of edges in the graph
+     * Returns an unmodifiable view of the edges in this graph.
      *
-     * @return an immutable set of edges
+     * @return an unmodifiable set of edges
      */
     public EdgeSet edges();
     /**
@@ -379,7 +379,7 @@ public interface Graph {
 
     /**
      * Select this graph, excluding the given nodes. Note that, because an edge is
-     * only in a graph if it's nodes are in a graph, removing a node will
+     * only in a graph if its nodes are in a graph, removing a node will
      * necessarily remove the edges it connects as well.
      * 
      * @param node the node
@@ -389,14 +389,14 @@ public interface Graph {
 
     /**
      * Select this graph, excluding the given edges. Note that, because an edge is
-     * only in a graph if it's nodes are in a graph, removing an edge will
+     * only in a graph if its nodes are in a graph, removing an edge will
      * necessarily remove the nodes it connects as well. Removing either node would
      * remove the edge as well.
      *
      * This behavior may seem counter-intuitive if one is thinking in terms of
-     * removing a single edge from a graph. Consider the graphs: - g1: a -> b -> c -
-     * g2: a -> b g1.difference(g2) yields the graph containing only node c: because
-     * b is removed, so b -> c is also removed. In general, this operation is useful
+     * removing a single edge from a graph. Consider the graphs: - g1: a -&gt; b -&gt; c -
+     * g2: a -&gt; b g1.difference(g2) yields the graph containing only node c: because
+     * b is removed, so b -&gt; c is also removed. In general, this operation is useful
      * for removing nodes from a graph, but may not be as useful for operating on
      * edges.
      * 
@@ -407,17 +407,17 @@ public interface Graph {
 
     /**
      * Select this graph, excluding the graphs g. Note that, because an edge is only
-     * in a graph if it's nodes are in a graph, removing an edge will necessarily
+     * in a graph if its nodes are in a graph, removing an edge will necessarily
      * remove the nodes it connects as well. Removing either node would remove the
      * edge as well.
      *
      * This behavior may seem counter-intuitive if one is thinking in terms of
-     * removing a single edge from a graph. Consider the graphs: - g1: a -> b -> c -
-     * g2: a -> b g1.difference(g2) yields the graph containing only node c: because
-     * b is removed, so b -> c is also removed. In general, this operation is useful
+     * removing a single edge from a graph. Consider the graphs: - g1: a -&gt; b -&gt; c -
+     * g2: a -&gt; b g1.difference(g2) yields the graph containing only node c: because
+     * b is removed, so b -&gt; c is also removed. In general, this operation is useful
      * for removing nodes from a graph, but may not be as useful for operating on
      * edges.
-     *
+     * 
      * @param graph the graphs
      * @return the resulting subgraph
      */
@@ -590,9 +590,9 @@ public interface Graph {
     public Graph reverse(NodeSet origin);
 
     /**
-     * Yields the induced graph formed from the nodes in the current graph and all
-     * of the edges in the given graph that connect pairs of nodes in the current
-     * graph.
+     * Yields the induced graph formed from the current graph (retaining its nodes
+     * and existing edges) plus the given edge if both of its endpoints are in the
+     * current graph.
      * 
      * @param edge the edge
      * @return the resulting subgraph
@@ -600,21 +600,21 @@ public interface Graph {
     public Graph induce(Edge edge);
 
     /**
-     * Yields the induced graph formed from the nodes in the current graph and all
-     * of the edges in the given graph that connect pairs of nodes in the current
-     * graph.
+     * Yields the induced graph formed from the current graph (retaining its nodes
+     * and existing edges) plus all edges in the given graph that connect pairs of
+     * nodes in the current graph.
      * 
-     * @param graph the graphs
+     * @param graph the graph supplying candidate edges
      * @return the resulting subgraph
      */
     public Graph induce(Graph graph);
 
     /**
-     * Yields the induced graph formed from the nodes in the current graph and all
-     * of the edges in the given graph that connect pairs of nodes in the current
-     * graph.
+     * Yields the induced graph formed from the current graph (retaining its nodes
+     * and existing edges) plus all edges in the given set that connect pairs of
+     * nodes in the current graph.
      * 
-     * @param edges the edges
+     * @param edges the candidate edges
      * @return the resulting subgraph
      */
     public Graph induce(EdgeSet edges);

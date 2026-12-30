@@ -9,7 +9,7 @@ import dev.chpg.pg.api.TagSet;
  * <p>
  * <b>What it represents:</b> A concrete, single vertex in the primary `GlobalGraph` data store.
  * <p>
- * <b>Why it exists:</b> It provides a fast, heap-friendly vertex structure with a globally unique dense ID for efficient O(1) adjacency lookups using integer arrays.
+ * <b>Why it exists:</b> It provides a vertex structure with a globally unique positive ID for O(1) adjacency lookups in {@code GlobalGraph}'s ID-keyed maps.
  * <p>
  * <b>When to use it:</b> Use this when constructing a core in-memory graph where scaling to millions of permanent elements is required and structural mutability is necessary.
  * <p>

@@ -69,13 +69,14 @@ public class EdgeSetBenchmark {
             for (int i = 5_000; i < 15_000; i++) {
                 Edge e = og.factory().createEdge(otherN1, otherN2);
                 if (i % 2 != 0) {
+                    e.tags().add("Common");
                     og.addEdge(e);
                 }
             }
         } else {
             Universe sharedUniverse = new Universe();
             EphemeralGraph eg = new EphemeralGraph(sharedUniverse);
-            EphemeralGraph oeg = new EphemeralGraph(sharedUniverse);
+            EphemeralGraph oeg = eg.createGraph(new Node[0]);
             graph = eg;
             otherGraph = oeg;
 
@@ -104,6 +105,7 @@ public class EdgeSetBenchmark {
             for (int i = 5_000; i < 15_000; i++) {
                 Edge e = oeg.factory().createEdge(otherN1, otherN2);
                 if (i % 2 != 0) {
+                    e.tags().add("Common");
                     oeg.addEdge(e);
                 }
             }

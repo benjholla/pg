@@ -14,8 +14,6 @@ import java.util.Arrays;
  * during the edge-reading phase. Linear probing is used with `Integer.MIN_VALUE` as the empty marker.
  */
 public class IntIntMap {
-    /** Marker used to identify empty slots in the map. */
-
     /**
      * The marker used to indicate an empty slot.
      */
@@ -25,6 +23,7 @@ public class IntIntMap {
     private final int[] values;
     private final int capacity;
     private final int mask;
+    private int size = 0;
 
     /**
      * Initializes the arrays. Pre-sizing to a power-of-two capacity ensures a
@@ -60,7 +59,7 @@ public class IntIntMap {
 
     /**
      * Inserts a key-value pair using linear probing.
-     * Assumes keys are non-negative (file IDs).
+     * Keys and values may be any integer except {@link #EMPTY} ({@code Integer.MIN_VALUE}).
      *
      * @param key   the key to insert
      * @param value the value to insert
@@ -68,6 +67,9 @@ public class IntIntMap {
     public void put(int key, int value) {
         if (key == EMPTY) {
             throw new IllegalArgumentException("Key cannot be " + EMPTY + " (used as empty marker)");
+        }
+        if (value == EMPTY) {
+            throw new IllegalArgumentException("Value cannot be " + EMPTY + " (used as empty marker)");
         }
 
         // Bitwise AND replaces modulo for faster index calculation
@@ -77,8 +79,35 @@ public class IntIntMap {
             index = (index + 1) & mask;
         }
 
-        keys[index] = key;
+        if (keys[index] == EMPTY) {
+            // Preserve at least one EMPTY slot so get()/put() linear probing always terminates
+            if (size >= capacity - 1) {
+                throw new IllegalStateException("IntIntMap is full (capacity=" + capacity + ").");
+            }
+            keys[index] = key;
+            size++;
+        }
         values[index] = value;
+    }
+
+    /**
+     * Checks whether the given key is present in this map.
+     *
+     * @param key the key to check
+     * @return true if present, false otherwise
+     */
+    public boolean containsKey(int key) {
+        if (key == EMPTY) {
+            return false;
+        }
+        int index = hash(key) & mask;
+        while (keys[index] != EMPTY) {
+            if (keys[index] == key) {
+                return true;
+            }
+            index = (index + 1) & mask;
+        }
+        return false;
     }
 
     /**
@@ -88,6 +117,9 @@ public class IntIntMap {
      * @return the value, or EMPTY marker if not found.
      */
     public int get(int key) {
+        if (key == EMPTY) {
+            return EMPTY;
+        }
         int index = hash(key) & mask;
 
         while (keys[index] != EMPTY) {

@@ -74,10 +74,11 @@ public interface EdgeSet extends Set<Edge> {
      * @return a deferred EdgeSet containing matching edges
      */
     default EdgeSet withAttribute(String attribute, AttributeValue... values) {
+        AttributeValue[] allowed = (values == null) ? null : values.clone();
         return new DeferredEdgeSet(this, e -> {
             AttributeValue val = e.attributes().get(attribute);
-            if (val == null || values == null || values.length == 0) { return false; }
-            for (AttributeValue v : values) {
+            if (val == null || allowed == null || allowed.length == 0) { return false; }
+            for (AttributeValue v : allowed) {
                 if (java.util.Objects.equals(val, v)) { return true; }
             }
             return false;
@@ -91,9 +92,10 @@ public interface EdgeSet extends Set<Edge> {
      * @return a deferred EdgeSet containing matching edges
      */
     default EdgeSet withAnyTag(String... tags) {
+        String[] expected = (tags == null) ? null : tags.clone();
         return new DeferredEdgeSet(this, e -> {
-            if (tags == null || tags.length == 0) { return false; }
-            for (String tag : tags) {
+            if (expected == null || expected.length == 0) { return false; }
+            for (String tag : expected) {
                 if (e.tags().contains(tag)) { return true; }
             }
             return false;
@@ -107,19 +109,19 @@ public interface EdgeSet extends Set<Edge> {
      * @return a deferred EdgeSet containing matching edges
      */
     default EdgeSet withAllTags(String... tags) {
+        String[] expected = (tags == null) ? null : tags.clone();
         return new DeferredEdgeSet(this, e -> {
-            if (tags == null || tags.length == 0) { return false; }
-            for (String tag : tags) {
+            if (expected == null || expected.length == 0) { return false; }
+            for (String tag : expected) {
                 if (!e.tags().contains(tag)) { return false; }
             }
             return true;
         });
     }
 
-
     /**
      * Forces eager evaluation of the deferred pipeline, materializing
-     * the final IDs into a high-performance array in memory.
+     * the matching edges into an immutable in-memory set snapshot.
      * Note: This incurs an allocation and iteration cost.
      *
      * @return a materialized, immutable EdgeSet
@@ -129,7 +131,7 @@ public interface EdgeSet extends Set<Edge> {
         for (Edge e : this) {
             materialized.add(e);
         }
-        return materialized.isEmpty() ? EdgeSet.empty() : new GenericImmutableEdgeSet(java.util.Collections.unmodifiableSet(materialized));
+        return materialized.isEmpty() ? EdgeSet.empty() : new GenericImmutableEdgeSet(materialized);
     }
     /**
      * Returns a new immutable EdgeSet snapshot containing elements present in both this set and the specified collection.

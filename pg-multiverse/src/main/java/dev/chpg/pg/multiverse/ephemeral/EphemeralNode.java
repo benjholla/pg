@@ -40,6 +40,9 @@ public final class EphemeralNode implements Node, UniverseView {
      */
     public EphemeralNode(Universe universe, int id) {
         this.universe = Objects.requireNonNull(universe, "Universe cannot be null");
+        if (id >= 0) {
+            throw new IllegalArgumentException("EphemeralNode IDs must be strictly negative. Received: " + id);
+        }
         this.id = id;
         this.tags = new EphemeralTagSet();
         this.attributes = new EphemeralAttributeMap();
@@ -75,11 +78,10 @@ public final class EphemeralNode implements Node, UniverseView {
         if (this == obj) {
             return true;
         }
-        if (!(obj instanceof EphemeralNode)) {
+        if (!(obj instanceof EphemeralNode other)) {
             return false;
         }
-        EphemeralNode other = (EphemeralNode) obj;
-        return this.id == other.id;
+        return this.id == other.id && this.universe == other.universe;
     }
 
     @Override

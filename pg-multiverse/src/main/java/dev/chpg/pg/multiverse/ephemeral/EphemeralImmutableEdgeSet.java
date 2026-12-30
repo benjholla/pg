@@ -22,7 +22,8 @@ public class EphemeralImmutableEdgeSet implements EdgeSet {
      * @param edges the edges to initialize with
      */
     public EphemeralImmutableEdgeSet(EdgeSet edges) {
-        this.edges = edges;
+        java.util.Objects.requireNonNull(edges, "edges cannot be null");
+        this.edges = (edges instanceof EphemeralEdgeSet ees) ? new EphemeralEdgeSet(ees) : edges;
     }
 
     @Override

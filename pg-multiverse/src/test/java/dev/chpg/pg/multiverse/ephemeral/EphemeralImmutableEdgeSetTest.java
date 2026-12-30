@@ -22,8 +22,9 @@ public class EphemeralImmutableEdgeSetTest {
     @Test
     public void testUnsupportedOperations() {
         EphemeralEdgeSet internalSet = new EphemeralEdgeSet();
-        EphemeralImmutableEdgeSet set = new EphemeralImmutableEdgeSet(internalSet);
         Edge e = factory.createEdge(factory.createNode(), factory.createNode());
+        internalSet.add(e);
+        EphemeralImmutableEdgeSet set = new EphemeralImmutableEdgeSet(internalSet);
 
         assertThrows(UnsupportedOperationException.class, () -> set.add(e));
         assertThrows(UnsupportedOperationException.class, () -> set.remove(e));
@@ -33,7 +34,8 @@ public class EphemeralImmutableEdgeSetTest {
         assertThrows(UnsupportedOperationException.class, () -> set.retainAll(Collections.singletonList(e)));
         assertThrows(UnsupportedOperationException.class, () -> set.removeIf(x -> true));
 
-        internalSet.add(e);
+        internalSet.clear();
+        assertEquals(1, set.size());
         assertThrows(UnsupportedOperationException.class, () -> {
             var it = set.iterator();
             it.next();

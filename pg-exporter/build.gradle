@@ -1,18 +1,16 @@
 // Note: This module intentionally excludes the pg.java-conventions.gradle plugin.
 // It is a standalone adapter meant to be integrated into legacy systems and must
-// be strictly compiled for Java 8 compatibility.
+// be strictly compiled against the Java 8 API and bytecode target.
 
 plugins {
     id 'java-library'
+    id 'maven-publish'
+    id 'checkstyle'
+    id 'jacoco'
 }
 
 group = 'dev.chpg'
 version = '1.0.0-SNAPSHOT'
-
-java {
-    sourceCompatibility = JavaVersion.VERSION_1_8
-    targetCompatibility = JavaVersion.VERSION_1_8
-}
 
 repositories {
     mavenCentral()
@@ -30,5 +28,29 @@ tasks.named('test') {
 }
 
 tasks.withType(JavaCompile).configureEach {
-    options.compilerArgs << '-Xlint:-options'
+    options.release = 8
+    options.compilerArgs << '-Werror' << '-Xlint:all' << '-Xlint:-options'
+}
+
+checkstyle {
+    toolVersion = '12.3.1'
+    ignoreFailures = false
+}
+
+publishing {
+    publications {
+        mavenJava(MavenPublication) {
+            from components.java
+        }
+    }
+}
+
+jacocoTestReport {
+    reports {
+        xml.required = true
+    }
+}
+
+tasks.withType(Javadoc).configureEach {
+    options.addStringOption('Xdoclint:all,-missing', '-quiet')
 }

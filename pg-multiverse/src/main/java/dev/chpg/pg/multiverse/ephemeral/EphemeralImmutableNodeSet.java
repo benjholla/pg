@@ -39,7 +39,8 @@ public class EphemeralImmutableNodeSet implements NodeSet {
      * @param nodes the internally materialized node set to freeze
      */
     public EphemeralImmutableNodeSet(NodeSet nodes) {
-        this.nodes = nodes;
+        java.util.Objects.requireNonNull(nodes, "nodes cannot be null");
+        this.nodes = (nodes instanceof EphemeralNodeSet ens) ? new EphemeralNodeSet(ens) : nodes;
     }
 
     @Override

@@ -74,10 +74,11 @@ public interface NodeSet extends Set<Node> {
      * @return a deferred NodeSet containing matching nodes
      */
     default NodeSet withAttribute(String attribute, AttributeValue... values) {
+        AttributeValue[] allowed = (values == null) ? null : values.clone();
         return new DeferredNodeSet(this, n -> {
             AttributeValue val = n.attributes().get(attribute);
-            if (val == null || values == null || values.length == 0) { return false; }
-            for (AttributeValue v : values) {
+            if (val == null || allowed == null || allowed.length == 0) { return false; }
+            for (AttributeValue v : allowed) {
                 if (java.util.Objects.equals(val, v)) { return true; }
             }
             return false;
@@ -91,9 +92,10 @@ public interface NodeSet extends Set<Node> {
      * @return a deferred NodeSet containing matching nodes
      */
     default NodeSet withAnyTag(String... tags) {
+        String[] expected = (tags == null) ? null : tags.clone();
         return new DeferredNodeSet(this, n -> {
-            if (tags == null || tags.length == 0) { return false; }
-            for (String tag : tags) {
+            if (expected == null || expected.length == 0) { return false; }
+            for (String tag : expected) {
                 if (n.tags().contains(tag)) { return true; }
             }
             return false;
@@ -107,19 +109,19 @@ public interface NodeSet extends Set<Node> {
      * @return a deferred NodeSet containing matching nodes
      */
     default NodeSet withAllTags(String... tags) {
+        String[] expected = (tags == null) ? null : tags.clone();
         return new DeferredNodeSet(this, n -> {
-            if (tags == null || tags.length == 0) { return false; }
-            for (String tag : tags) {
+            if (expected == null || expected.length == 0) { return false; }
+            for (String tag : expected) {
                 if (!n.tags().contains(tag)) { return false; }
             }
             return true;
         });
     }
 
-
     /**
      * Forces eager evaluation of the deferred pipeline, materializing
-     * the final IDs into a high-performance array in memory.
+     * the matching nodes into an immutable in-memory set snapshot.
      * Note: This incurs an allocation and iteration cost.
      *
      * @return a materialized, immutable NodeSet
@@ -129,7 +131,7 @@ public interface NodeSet extends Set<Node> {
         for (Node n : this) {
             materialized.add(n);
         }
-        return materialized.isEmpty() ? NodeSet.empty() : new GenericImmutableNodeSet(java.util.Collections.unmodifiableSet(materialized));
+        return materialized.isEmpty() ? NodeSet.empty() : new GenericImmutableNodeSet(materialized);
     }
     /**
      * Returns a new immutable NodeSet snapshot containing elements present in both this set and the specified collection.

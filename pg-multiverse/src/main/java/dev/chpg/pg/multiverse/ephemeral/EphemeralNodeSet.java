@@ -74,11 +74,14 @@ public final class EphemeralNodeSet implements NodeSet {
         addAll(initialNodes);
     }
 
+    private boolean isValidEphemeralNode(Node node) {
+        return (node instanceof EphemeralNode || node instanceof ShadowNode) && node.id() < 0;
+    }
+
     private Node validate(Node node) {
         Objects.requireNonNull(node, "Node cannot be null");
 
-        // Strict boundary: Only allow EphemeralNode or Shadow wrappers.
-        if (!(node instanceof EphemeralNode) && !(node.getClass().getSimpleName().contains("Shadow"))) {
+        if (!(node instanceof EphemeralNode) && !(node instanceof ShadowNode)) {
             throw new IllegalArgumentException(
                 "Cross-graph contamination: Expected EphemeralNode or ShadowNode, got " + node.getClass().getSimpleName()
             );
@@ -92,6 +95,11 @@ public final class EphemeralNodeSet implements NodeSet {
         }
 
         return node;
+    }
+
+    @Override
+    public NodeSet materialize() {
+        return toImmutable();
     }
 
     @Override
@@ -167,7 +175,7 @@ public final class EphemeralNodeSet implements NodeSet {
         for (Node node : internalSet) {
             ids.add(node.id());
         }
-        return ids;
+        return java.util.Collections.unmodifiableSet(ids);
     }
 
     @Override
@@ -187,22 +195,14 @@ public final class EphemeralNodeSet implements NodeSet {
 
     @Override
     public boolean contains(Object obj) {
-        if (!(obj instanceof Node node)) { return false; }
-        try {
-            return internalSet.contains(validate(node));
-        } catch (IllegalArgumentException e) {
-            return false;
-        }
+        if (!(obj instanceof Node node) || !isValidEphemeralNode(node)) { return false; }
+        return internalSet.contains(node);
     }
 
     @Override
     public boolean remove(Object obj) {
-        if (!(obj instanceof Node node)) { return false; }
-        try {
-            return internalSet.remove(validate(node));
-        } catch (IllegalArgumentException e) {
-            return false;
-        }
+        if (!(obj instanceof Node node) || !isValidEphemeralNode(node)) { return false; }
+        return internalSet.remove(node);
     }
 
     @Override
@@ -210,6 +210,7 @@ public final class EphemeralNodeSet implements NodeSet {
         return true;
     }
 
+    @Override
     public int size() {
         return internalSet.size();
     }

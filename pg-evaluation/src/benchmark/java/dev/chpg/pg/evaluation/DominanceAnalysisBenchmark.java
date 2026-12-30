@@ -29,28 +29,43 @@ public class DominanceAnalysisBenchmark {
     @Param({"GLOBAL", "EPHEMERAL"})
     public String setType;
 
-    private Graph graph;
-    private Node root;
-    private Node exitNode;
+    private static class GraphFixture {
+        final Graph graph;
+        final Node root;
+        final Node exitNode;
 
-    @Setup(Level.Trial)
-    public void setup() {
-        if ("GLOBAL".equals(setType)) {
-            GlobalGraph g = new GlobalGraph();
-            graph = g;
-            root = g.factory().createNode();
-            g.addNode(root);
-            buildRandomGraph(g, root, 1000, 2000);
-        } else {
-            EphemeralGraph eg = new EphemeralGraph(new Universe());
-            graph = eg;
-            root = eg.factory().createNode();
-            eg.addNode(root);
-            buildRandomGraph(eg, root, 1000, 2000);
+        GraphFixture(String setType) {
+            if ("GLOBAL".equals(setType)) {
+                GlobalGraph g = new GlobalGraph();
+                this.graph = g;
+                this.root = g.factory().createNode();
+                g.addNode(this.root);
+                this.exitNode = buildRandomGraph(g, this.root, 1000, 2000);
+            } else {
+                EphemeralGraph eg = new EphemeralGraph(new Universe());
+                this.graph = eg;
+                this.root = eg.factory().createNode();
+                eg.addNode(this.root);
+                this.exitNode = buildRandomGraph(eg, this.root, 1000, 2000);
+            }
         }
     }
 
-    private void buildRandomGraph(Graph g, Node rootNode, int numNodes, int numEdges) {
+    private Graph graph;
+    private Node root;
+    private Node exitNode;
+    private FastDominanceAnalysis trialPostDomAnalysis;
+
+    @Setup(Level.Trial)
+    public void setup() {
+        GraphFixture fixture = new GraphFixture(setType);
+        this.graph = fixture.graph;
+        this.root = fixture.root;
+        this.exitNode = fixture.exitNode;
+        this.trialPostDomAnalysis = new FastDominanceAnalysis(graph, exitNode, true);
+    }
+
+    private static Node buildRandomGraph(Graph g, Node rootNode, int numNodes, int numEdges) {
         Node[] nodes = new Node[numNodes];
         nodes[0] = rootNode;
 
@@ -68,16 +83,17 @@ public class DominanceAnalysisBenchmark {
             g.addEdge(g.factory().createEdge(src, dst));
         }
 
-        exitNode = nodes[numNodes - 1];
+        return nodes[numNodes - 1];
     }
 
     @State(Scope.Thread)
-    public static class AnalysisState {
+    public static class AnalysisMutationState {
         public FastDominanceAnalysis analysis;
 
         @Setup(Level.Invocation)
         public void setupAnalysis(DominanceAnalysisBenchmark benchmark) {
-            analysis = new FastDominanceAnalysis(benchmark.graph, benchmark.root, false);
+            GraphFixture fixture = new GraphFixture(benchmark.setType);
+            analysis = new FastDominanceAnalysis(fixture.graph, fixture.root, false);
         }
     }
 
@@ -87,33 +103,33 @@ public class DominanceAnalysisBenchmark {
         return new FastDominanceAnalysis(graph, root, false);
     }
 
-    // Benchmark 2: Transactional mutation speed
+    // Benchmark 2: Transactional mutation speed (isolated fresh graph per invocation)
     @Benchmark
-    public void benchmarkMutation(AnalysisState state) {
+    public void benchmarkMutation(AnalysisMutationState state) {
         state.analysis.injectEdges(); // Measures Graph overlay speed
     }
 
     @State(Scope.Thread)
-    public static class CDState {
+    public static class CDMutationState {
         public ControlDependenceAnalysis analysis;
-        public FastDominanceAnalysis postDomAnalysis;
 
         @Setup(Level.Invocation)
         public void setupCD(DominanceAnalysisBenchmark benchmark) {
-            postDomAnalysis = new FastDominanceAnalysis(benchmark.graph, benchmark.exitNode, true);
-            analysis = new ControlDependenceAnalysis(benchmark.graph, benchmark.root, benchmark.exitNode, postDomAnalysis);
+            GraphFixture fixture = new GraphFixture(benchmark.setType);
+            FastDominanceAnalysis postDom = new FastDominanceAnalysis(fixture.graph, fixture.exitNode, true);
+            analysis = new ControlDependenceAnalysis(fixture.graph, fixture.root, fixture.exitNode, postDom);
         }
     }
 
     // Benchmark 3: Pure control dependence speed
     @Benchmark
-    public ControlDependenceAnalysis benchmarkCDAnalysis(CDState state) {
-        return new ControlDependenceAnalysis(graph, root, exitNode, state.postDomAnalysis);
+    public ControlDependenceAnalysis benchmarkCDAnalysis() {
+        return new ControlDependenceAnalysis(graph, root, exitNode, trialPostDomAnalysis);
     }
 
-    // Benchmark 4: CD mutation speed
+    // Benchmark 4: CD mutation speed (isolated fresh graph per invocation)
     @Benchmark
-    public void benchmarkCDMutation(CDState state) {
+    public void benchmarkCDMutation(CDMutationState state) {
         state.analysis.injectEdges(); // Measures Graph overlay speed
     }
 }

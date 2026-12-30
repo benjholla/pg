@@ -49,16 +49,18 @@ public final class GenericImmutableEdgeSet extends AbstractSet<Edge> implements 
         return this;
     }
     @Override
-public boolean isMaterialized() {
+    public boolean isMaterialized() {
         return true;
     }
 
+    @Override
     public int size() {
         return elements.size();
     }
 
     @Override
     public boolean contains(Object o) {
+        if (o == null) { return false; }
         return elements.contains(o);
     }
 
@@ -85,7 +87,7 @@ public boolean isMaterialized() {
                 intersected.add(e);
             }
         }
-        return intersected.isEmpty() ? EdgeSet.empty() : new GenericImmutableEdgeSet(Collections.unmodifiableSet(intersected));
+        return intersected.isEmpty() ? EdgeSet.empty() : new GenericImmutableEdgeSet(intersected);
     }
 
     @Override
@@ -100,7 +102,7 @@ public boolean isMaterialized() {
                 differenced.add(e);
             }
         }
-        return differenced.isEmpty() ? EdgeSet.empty() : new GenericImmutableEdgeSet(Collections.unmodifiableSet(differenced));
+        return differenced.isEmpty() ? EdgeSet.empty() : new GenericImmutableEdgeSet(differenced);
     }
 
     @Override
@@ -112,7 +114,7 @@ public boolean isMaterialized() {
         Set<Edge> unioned = new HashSet<>((int) ((elements.size() + other.size()) / 0.75f) + 1);
         unioned.addAll(elements);
         unioned.addAll(other);
-        return new GenericImmutableEdgeSet(Collections.unmodifiableSet(unioned));
+        return new GenericImmutableEdgeSet(unioned);
     }
 
     @Override
@@ -132,5 +134,40 @@ public boolean isMaterialized() {
             result[i++] = edge.id();
         }
         return result;
+    }
+
+    @Override
+    public boolean add(Edge e) {
+        throw new UnsupportedOperationException("GenericImmutableEdgeSet is immutable.");
+    }
+
+    @Override
+    public boolean remove(Object o) {
+        throw new UnsupportedOperationException("GenericImmutableEdgeSet is immutable.");
+    }
+
+    @Override
+    public boolean addAll(Collection<? extends Edge> c) {
+        throw new UnsupportedOperationException("GenericImmutableEdgeSet is immutable.");
+    }
+
+    @Override
+    public boolean removeAll(Collection<?> c) {
+        throw new UnsupportedOperationException("GenericImmutableEdgeSet is immutable.");
+    }
+
+    @Override
+    public boolean retainAll(Collection<?> c) {
+        throw new UnsupportedOperationException("GenericImmutableEdgeSet is immutable.");
+    }
+
+    @Override
+    public boolean removeIf(java.util.function.Predicate<? super Edge> filter) {
+        throw new UnsupportedOperationException("GenericImmutableEdgeSet is immutable.");
+    }
+
+    @Override
+    public void clear() {
+        throw new UnsupportedOperationException("GenericImmutableEdgeSet is immutable.");
     }
 }

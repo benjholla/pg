@@ -14,8 +14,8 @@ public final class EphemeralEdge implements Edge, UniverseView {
     private final int id;
     private final TagSet tags;
     private final AttributeMap attributes;
-    private Node from;
-    private Node to;
+    private final Node from;
+    private final Node to;
 
     private final Universe universe;
 
@@ -28,6 +28,9 @@ public final class EphemeralEdge implements Edge, UniverseView {
      */
     public EphemeralEdge(Universe universe, int id, Node from, Node to) {
         this.universe = Objects.requireNonNull(universe, "Universe cannot be null");
+        if (id >= 0) {
+            throw new IllegalArgumentException("EphemeralEdge IDs must be strictly negative. Received: " + id);
+        }
         if (from == null || to == null) {
             throw new IllegalArgumentException("Edge endpoints cannot be null.");
         }
@@ -78,11 +81,10 @@ public final class EphemeralEdge implements Edge, UniverseView {
         if (this == obj) {
             return true;
         }
-        if (!(obj instanceof EphemeralEdge)) {
+        if (!(obj instanceof EphemeralEdge other)) {
             return false;
         }
-        EphemeralEdge other = (EphemeralEdge) obj;
-        return this.id == other.id;
+        return this.id == other.id && this.universe == other.universe;
     }
 
     @Override

@@ -80,9 +80,12 @@ public final class EphemeralTagSet implements TagSet {
     @Override
     public boolean addAll(Collection<? extends String> c) {
         Objects.requireNonNull(c, "Tag collection cannot be null");
+        for (String e : c) {
+            Objects.requireNonNull(e, "Tag cannot be null");
+        }
         boolean modified = false;
         for (String e : c) {
-            if (delegate.add(Objects.requireNonNull(e, "Tag cannot be null"))) { modified = true; }
+            if (delegate.add(e)) { modified = true; }
         }
         return modified;
     }

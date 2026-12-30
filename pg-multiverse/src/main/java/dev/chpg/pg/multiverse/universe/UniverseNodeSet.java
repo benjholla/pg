@@ -10,7 +10,10 @@ import java.util.Iterator;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.Spliterator;
+import java.util.Spliterators;
 import java.util.stream.Stream;
+import java.util.stream.StreamSupport;
 
 /**
  * A bitwise-backed, mutable topological viewport into a pg-multiverse Universe.
@@ -21,6 +24,7 @@ public final class UniverseNodeSet implements NodeSet, UniverseView {
 
     private final Universe universe;
     private final BitSet activeBits;
+    private long setModCount = 0;
 
     /**
      * Constructs a new UniverseNodeSet backed by a bit-mask.
@@ -31,6 +35,10 @@ public final class UniverseNodeSet implements NodeSet, UniverseView {
     public UniverseNodeSet(Universe universe, BitSet activeBits) {
         this.universe = Objects.requireNonNull(universe, "Universe cannot be null");
         this.activeBits = Objects.requireNonNull(activeBits, "Active BitSet cannot be null");
+    }
+
+    BitSet copyActiveBits() {
+        return (BitSet) this.activeBits.clone();
     }
 
     @Override
@@ -63,6 +71,11 @@ public final class UniverseNodeSet implements NodeSet, UniverseView {
     }
 
     @Override
+    public NodeSet materialize() {
+        return toImmutable();
+    }
+
+    @Override
     public NodeSet toImmutable() {
         if (isEmpty()) {
             return NodeSet.empty();
@@ -88,10 +101,7 @@ public final class UniverseNodeSet implements NodeSet, UniverseView {
 
     @Override
     public boolean contains(Object o) {
-        if (this == o) { return true; }
-        if (!(o instanceof UniverseNode)) { return false; }
-
-        UniverseNode node = (UniverseNode) o;
+        if (!(o instanceof UniverseNode node)) { return false; }
 
         if (node.universe() != this.universe) { return false; }
 
@@ -100,16 +110,18 @@ public final class UniverseNodeSet implements NodeSet, UniverseView {
 
     @Override
     public boolean containsAll(Collection<?> c) {
+        Objects.requireNonNull(c, "Collection cannot be null");
         long expectedModCount = this.universe.modCount();
+        long expectedSetModCount = this.setModCount;
         for (Object e : c) {
             if (!contains(e)) {
-                if (this.universe.modCount() != expectedModCount) {
+                if (this.universe.modCount() != expectedModCount || this.setModCount != expectedSetModCount) {
                     throw new java.util.ConcurrentModificationException("Universe engine was modified during bulk operation.");
                 }
                 return false;
             }
         }
-        if (this.universe.modCount() != expectedModCount) {
+        if (this.universe.modCount() != expectedModCount || this.setModCount != expectedSetModCount) {
             throw new java.util.ConcurrentModificationException("Universe engine was modified during bulk operation.");
         }
         return true;
@@ -121,9 +133,10 @@ public final class UniverseNodeSet implements NodeSet, UniverseView {
 
     @Override
     public NodeSet intersect(Collection<? extends Node> other) {
-        if (other instanceof UniverseNodeSet && ((UniverseNodeSet) other).universe == this.universe) {
+        Objects.requireNonNull(other, "other cannot be null");
+        if (other instanceof UniverseNodeSet otherSet && otherSet.universe == this.universe) {
             BitSet clonedBits = (BitSet) this.activeBits.clone();
-            clonedBits.and(((UniverseNodeSet) other).activeBits);
+            clonedBits.and(otherSet.activeBits);
             return clonedBits.isEmpty() ? NodeSet.empty() : new UniverseNodeSet(this.universe, clonedBits);
         }
 
@@ -136,16 +149,17 @@ public final class UniverseNodeSet implements NodeSet, UniverseView {
 
     @Override
     public NodeSet difference(Collection<? extends Node> other) {
-        if (other instanceof UniverseNodeSet && ((UniverseNodeSet) other).universe == this.universe) {
+        Objects.requireNonNull(other, "other cannot be null");
+        if (other instanceof UniverseNodeSet otherSet && otherSet.universe == this.universe) {
             BitSet clonedBits = (BitSet) this.activeBits.clone();
-            clonedBits.andNot(((UniverseNodeSet) other).activeBits);
+            clonedBits.andNot(otherSet.activeBits);
             return clonedBits.isEmpty() ? NodeSet.empty() : new UniverseNodeSet(this.universe, clonedBits);
         }
 
         BitSet fallbackBits = (BitSet) this.activeBits.clone();
         for (Node n : other) {
-            if (n instanceof UniverseNode && ((UniverseNode) n).universe() == this.universe) {
-                fallbackBits.clear(n.id());
+            if (n instanceof UniverseNode uNode && uNode.universe() == this.universe) {
+                fallbackBits.clear(uNode.id());
             }
         }
         return fallbackBits.isEmpty() ? NodeSet.empty() : new UniverseNodeSet(this.universe, fallbackBits);
@@ -153,18 +167,18 @@ public final class UniverseNodeSet implements NodeSet, UniverseView {
 
     @Override
     public NodeSet union(Collection<? extends Node> other) {
-        if (other instanceof UniverseNodeSet && ((UniverseNodeSet) other).universe == this.universe) {
+        Objects.requireNonNull(other, "other cannot be null");
+        if (other instanceof UniverseNodeSet otherSet && otherSet.universe == this.universe) {
             BitSet clonedBits = (BitSet) this.activeBits.clone();
-            clonedBits.or(((UniverseNodeSet) other).activeBits);
+            clonedBits.or(otherSet.activeBits);
             return new UniverseNodeSet(this.universe, clonedBits);
         }
 
         BitSet clonedBits = (BitSet) this.activeBits.clone();
         for (Node n : other) {
-            if (!(n instanceof UniverseNode)) {
+            if (!(n instanceof UniverseNode uNode)) {
                 throw new IllegalArgumentException("Cannot union with foreign node. Must be a UniverseNode.");
             }
-            UniverseNode uNode = (UniverseNode) n;
             if (uNode.universe() != this.universe) {
                 throw new IllegalArgumentException("Cannot union with a UniverseNode from a different Universe instance.");
             }
@@ -183,11 +197,12 @@ public final class UniverseNodeSet implements NodeSet, UniverseView {
         return new Iterator<>() {
             // 1. Capture the timeline
             private final long expectedModCount = universe.modCount();
+            private final long expectedSetModCount = setModCount;
             // 2. Initialize the L1-cached hardware scan
             private int cursor = activeBits.nextSetBit(0);
 
             private void checkForComodification() {
-                if (universe.modCount() != expectedModCount) {
+                if (universe.modCount() != expectedModCount || setModCount != expectedSetModCount) {
                     throw new java.util.ConcurrentModificationException(
                         "Universe engine was modified during NodeSet iteration."
                     );
@@ -224,9 +239,23 @@ public final class UniverseNodeSet implements NodeSet, UniverseView {
         };
     }
 
+    @Override
+    public Spliterator<Node> spliterator() {
+        return Spliterators.spliterator(
+            iterator(),
+            size(),
+            Spliterator.DISTINCT | Spliterator.NONNULL | Spliterator.ORDERED | Spliterator.SIZED
+        );
+    }
+
+    @Override
     public Stream<Node> stream() {
-        return this.activeBits.stream()
-                .mapToObj(id -> (Node) new UniverseNode(this.universe, id));
+        return StreamSupport.stream(spliterator(), false);
+    }
+
+    @Override
+    public Stream<Node> parallelStream() {
+        return StreamSupport.stream(spliterator(), true);
     }
 
     @Override
@@ -236,10 +265,11 @@ public final class UniverseNodeSet implements NodeSet, UniverseView {
             public Iterator<Integer> iterator() {
                 return new Iterator<Integer>() {
                     private final long expectedModCount = universe.modCount();
+                    private final long expectedSetModCount = setModCount;
                     private int cursor = activeBits.nextSetBit(0);
 
                     private void checkForComodification() {
-                        if (universe.modCount() != expectedModCount) {
+                        if (universe.modCount() != expectedModCount || setModCount != expectedSetModCount) {
                             throw new java.util.ConcurrentModificationException(
                                 "Universe engine was modified during ID set iteration."
                             );
@@ -275,8 +305,8 @@ public final class UniverseNodeSet implements NodeSet, UniverseView {
             }
             @Override
             public boolean contains(Object o) {
-                if (!(o instanceof Integer)) { return false; }
-                return activeBits.get((Integer) o);
+                if (!(o instanceof Integer id) || id < 0) { return false; }
+                return activeBits.get(id);
             }
         };
     }
@@ -284,13 +314,14 @@ public final class UniverseNodeSet implements NodeSet, UniverseView {
     @Override
     public int[] toIdArray() {
         long expectedModCount = this.universe.modCount();
+        long expectedSetModCount = this.setModCount;
         int size = size();
         int[] result = new int[size];
         int i = 0;
         for (int id = this.activeBits.nextSetBit(0); id >= 0; id = this.activeBits.nextSetBit(id + 1)) {
             result[i++] = id;
         }
-        if (this.universe.modCount() != expectedModCount) {
+        if (this.universe.modCount() != expectedModCount || this.setModCount != expectedSetModCount) {
             throw new java.util.ConcurrentModificationException("Universe engine was modified during bulk operation.");
         }
         return result;
@@ -299,13 +330,14 @@ public final class UniverseNodeSet implements NodeSet, UniverseView {
     @Override
     public Object[] toArray() {
         long expectedModCount = this.universe.modCount();
+        long expectedSetModCount = this.setModCount;
         int size = size();
         Object[] result = new Object[size];
         int i = 0;
         for (int id = this.activeBits.nextSetBit(0); id >= 0; id = this.activeBits.nextSetBit(id + 1)) {
             result[i++] = new UniverseNode(this.universe, id);
         }
-        if (this.universe.modCount() != expectedModCount) {
+        if (this.universe.modCount() != expectedModCount || this.setModCount != expectedSetModCount) {
             throw new java.util.ConcurrentModificationException("Universe engine was modified during bulk operation.");
         }
         return result;
@@ -315,6 +347,7 @@ public final class UniverseNodeSet implements NodeSet, UniverseView {
     @SuppressWarnings("unchecked")
     public <T> T[] toArray(T[] a) {
         long expectedModCount = this.universe.modCount();
+        long expectedSetModCount = this.setModCount;
         int size = size();
         T[] result = a.length >= size ? a : (T[]) java.lang.reflect.Array.newInstance(a.getClass().getComponentType(), size);
         int i = 0;
@@ -322,7 +355,7 @@ public final class UniverseNodeSet implements NodeSet, UniverseView {
             result[i++] = (T) new UniverseNode(this.universe, id);
         }
         if (result.length > size) { result[size] = null; }
-        if (this.universe.modCount() != expectedModCount) {
+        if (this.universe.modCount() != expectedModCount || this.setModCount != expectedSetModCount) {
             throw new java.util.ConcurrentModificationException("Universe engine was modified during bulk operation.");
         }
         return result;
@@ -334,32 +367,45 @@ public final class UniverseNodeSet implements NodeSet, UniverseView {
 
     @Override
     public boolean add(Node node) {
-        if (!(node instanceof UniverseNode)) {
+        if (!(node instanceof UniverseNode uNode)) {
             throw new IllegalArgumentException("Cannot add foreign node. Must be a UniverseNode.");
         }
-        UniverseNode uNode = (UniverseNode) node;
         if (uNode.universe() != this.universe) {
             throw new IllegalArgumentException("Cannot add a UniverseNode from a different Universe instance.");
         }
 
         boolean isNew = !this.activeBits.get(uNode.id());
-        this.activeBits.set(uNode.id());
+        if (isNew) {
+            this.activeBits.set(uNode.id());
+            this.setModCount++;
+        }
         return isNew;
     }
 
     @Override
     public boolean remove(Object o) {
-        if (!(o instanceof UniverseNode)) { return false; }
-        UniverseNode uNode = (UniverseNode) o;
+        if (!(o instanceof UniverseNode uNode)) { return false; }
         if (uNode.universe() != this.universe) { return false; }
 
         boolean exists = this.activeBits.get(uNode.id());
-        this.activeBits.clear(uNode.id());
+        if (exists) {
+            this.activeBits.clear(uNode.id());
+            this.setModCount++;
+        }
         return exists;
     }
 
     @Override
     public boolean addAll(Collection<? extends Node> c) {
+        Objects.requireNonNull(c, "Collection cannot be null");
+        for (Node n : c) {
+            if (!(n instanceof UniverseNode uNode)) {
+                throw new IllegalArgumentException("Cannot add foreign node. Must be a UniverseNode.");
+            }
+            if (uNode.universe() != this.universe) {
+                throw new IllegalArgumentException("Cannot add a UniverseNode from a different Universe instance.");
+            }
+        }
         boolean modified = false;
         for (Node n : c) {
             if (this.add(n)) { modified = true; }
@@ -369,6 +415,12 @@ public final class UniverseNodeSet implements NodeSet, UniverseView {
 
     @Override
     public boolean removeAll(Collection<?> c) {
+        Objects.requireNonNull(c, "Collection cannot be null");
+        if (c == this) {
+            boolean hadElements = !this.activeBits.isEmpty();
+            clear();
+            return hadElements;
+        }
         boolean modified = false;
         for (Object o : c) {
             if (this.remove(o)) { modified = true; }
@@ -378,20 +430,77 @@ public final class UniverseNodeSet implements NodeSet, UniverseView {
 
     @Override
     public boolean retainAll(Collection<?> c) {
+        Objects.requireNonNull(c, "Collection cannot be null");
         BitSet retainMask = new BitSet();
         for (Object o : c) {
-            if (o instanceof UniverseNode && ((UniverseNode) o).universe() == this.universe) {
-                retainMask.set(((UniverseNode) o).id());
+            if (o instanceof UniverseNode uNode && uNode.universe() == this.universe) {
+                retainMask.set(uNode.id());
             }
         }
 
         int preSize = this.activeBits.cardinality();
         this.activeBits.and(retainMask);
-        return this.activeBits.cardinality() != preSize;
+        boolean modified = this.activeBits.cardinality() != preSize;
+        if (modified) {
+            this.setModCount++;
+        }
+        return modified;
     }
 
     @Override
     public void clear() {
-        this.activeBits.clear();
+        if (!this.activeBits.isEmpty()) {
+            this.activeBits.clear();
+            this.setModCount++;
+        }
+    }
+
+    // =========================================================================
+    // 6. SET EQUALITY, HASHING, AND STRING REPRESENTATION
+    // =========================================================================
+
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) {
+            return true;
+        }
+        if (!(o instanceof Set<?> other)) {
+            return false;
+        }
+        if (other instanceof UniverseNodeSet otherSet && otherSet.universe == this.universe) {
+            return this.activeBits.equals(otherSet.activeBits);
+        }
+        if (this.size() != other.size()) {
+            return false;
+        }
+        try {
+            return containsAll(other);
+        } catch (ClassCastException | NullPointerException unused) {
+            return false;
+        }
+    }
+
+    @Override
+    public int hashCode() {
+        int h = 0;
+        for (int id = this.activeBits.nextSetBit(0); id >= 0; id = this.activeBits.nextSetBit(id + 1)) {
+            h += Integer.hashCode(id);
+        }
+        return h;
+    }
+
+    @Override
+    public String toString() {
+        StringBuilder sb = new StringBuilder("[");
+        boolean first = true;
+        for (int id = this.activeBits.nextSetBit(0); id >= 0; id = this.activeBits.nextSetBit(id + 1)) {
+            if (!first) {
+                sb.append(", ");
+            }
+            sb.append(new UniverseNode(this.universe, id));
+            first = false;
+        }
+        sb.append("]");
+        return sb.toString();
     }
 }

@@ -97,6 +97,11 @@ public final class GlobalNodeSet implements NodeSet {
     }
 
     @Override
+    public NodeSet materialize() {
+        return toImmutable();
+    }
+
+    @Override
     public Optional<Node> one() {
         if (internalSet.isEmpty()) { return Optional.empty(); }
         return Optional.of(internalSet.iterator().next());
@@ -104,10 +109,10 @@ public final class GlobalNodeSet implements NodeSet {
 
     @Override
     public NodeSet intersect(Collection<? extends Node> other) {
-        GlobalNodeSet result = new GlobalNodeSet();
-        if (other == null || other.isEmpty()) {
-            return result.isEmpty() ? NodeSet.empty() : (result.size() == 1 ? new GlobalImmutableSingletonNodeSet((GlobalNode) result.iterator().next()) : result.asSealed());
+        if (other == null || other.isEmpty() || internalSet.isEmpty()) {
+            return NodeSet.empty();
         }
+        GlobalNodeSet result = new GlobalNodeSet();
         for (GlobalNode node : internalSet) {
             if (other.contains(node)) {
                 result.internalSet.add(node);
@@ -147,7 +152,7 @@ public final class GlobalNodeSet implements NodeSet {
         for (GlobalNode node : internalSet) {
             ids.add(node.id());
         }
-        return ids;
+        return java.util.Collections.unmodifiableSet(ids);
     }
 
     @Override
@@ -168,29 +173,23 @@ public final class GlobalNodeSet implements NodeSet {
 
     @Override
     public boolean contains(Object obj) {
-        if (!(obj instanceof Node node)) { return false; }
-        try {
-            return internalSet.contains(validate(node));
-        } catch (IllegalArgumentException e) {
-            return false;
-        }
+        if (!(obj instanceof GlobalNode gn)) { return false; }
+        return internalSet.contains(gn);
     }
 
     @Override
     public boolean remove(Object obj) {
         if (isImmutable) { throw new UnsupportedOperationException("Collection is unmodifiable"); }
-        if (!(obj instanceof Node node)) { return false; }
-        try {
-            return internalSet.remove(validate(node));
-        } catch (IllegalArgumentException e) {
-            return false;
-        }
+        if (!(obj instanceof GlobalNode gn)) { return false; }
+        return internalSet.remove(gn);
     }
+
     @Override
-public boolean isMaterialized() {
+    public boolean isMaterialized() {
         return true;
     }
 
+    @Override
     public int size() {
         return internalSet.size();
     }
@@ -274,6 +273,11 @@ public boolean isMaterialized() {
     public boolean removeAll(Collection<?> c) {
         if (isImmutable) { throw new UnsupportedOperationException("Collection is unmodifiable"); }
         Objects.requireNonNull(c);
+        if (c == this) {
+            boolean modified = !internalSet.isEmpty();
+            internalSet.clear();
+            return modified;
+        }
         boolean modified = false;
         for (Object obj : c) {
             modified |= this.remove(obj);

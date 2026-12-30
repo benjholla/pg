@@ -43,11 +43,16 @@ public final class UniverseImmutableNodeSet implements NodeSet, UniverseView {
      * @throws IllegalArgumentException if the delegate is not a UniverseView
      */
     public UniverseImmutableNodeSet(NodeSet nodes) {
-        this.nodes = Objects.requireNonNull(nodes, "NodeSet cannot be null");
-        if (!(nodes instanceof UniverseView)) {
+        Objects.requireNonNull(nodes, "NodeSet cannot be null");
+        if (!(nodes instanceof UniverseView view)) {
             throw new IllegalArgumentException("Delegate NodeSet must implement UniverseView to belong to a Universe.");
         }
-        this.universe = ((UniverseView) nodes).universe();
+        this.universe = view.universe();
+        if (nodes instanceof UniverseNodeSet uns) {
+            this.nodes = new UniverseNodeSet(this.universe, uns.copyActiveBits());
+        } else {
+            this.nodes = nodes;
+        }
     }
 
     @Override

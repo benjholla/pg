@@ -18,10 +18,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * The Central Registry and stateful engine for a pg-multiverse instance.
- *
- * Phase 1 Shell: Establishes identity, concurrency boundaries, and
- * prepares the architectural footprint for Ephemeral promotion.
+ * The Central Registry and stateful columnar storage engine for a pg-multiverse instance.
  */
 public final class Universe {
 
@@ -184,6 +181,9 @@ public final class Universe {
      * @param targetId the target node ID
      */
     public void wireEdge(int edgeId, int sourceId, int targetId) {
+        if (edgeId <= 0 || sourceId <= 0 || targetId <= 0) {
+            throw new IllegalArgumentException("Universe IDs must be strictly positive.");
+        }
         ensureTopologyCapacity(Math.max(sourceId, targetId), edgeId);
 
         // 1. Define the edge endpoints
@@ -204,7 +204,7 @@ public final class Universe {
      * @return an exact-sized array of outbound edge IDs
      */
     public int[] outboundEdges(int nodeId) {
-        if (nodeId >= this.nodeOutEdges.length) { return null; }
+        if (nodeId <= 0 || nodeId >= this.nodeOutEdges.length) { return null; }
         return this.nodeOutEdges[nodeId];
     }
 
@@ -215,7 +215,7 @@ public final class Universe {
      * @return an exact-sized array of inbound edge IDs
      */
     public int[] inboundEdges(int nodeId) {
-        if (nodeId >= this.nodeInEdges.length) { return null; }
+        if (nodeId <= 0 || nodeId >= this.nodeInEdges.length) { return null; }
         return this.nodeInEdges[nodeId];
     }
 
@@ -230,7 +230,7 @@ public final class Universe {
      * @return true if active, false if deleted or never existed
      */
     public boolean hasNode(int nodeId) {
-        return nodeId >= 0 && activeNodes.get(nodeId);
+        return nodeId > 0 && activeNodes.get(nodeId);
     }
 
     /**
@@ -240,7 +240,7 @@ public final class Universe {
      * @return true if active, false if deleted or never existed
      */
     public boolean hasEdge(int edgeId) {
-        return edgeId >= 0 && activeEdges.get(edgeId);
+        return edgeId > 0 && activeEdges.get(edgeId);
     }
 
     /**
@@ -251,7 +251,7 @@ public final class Universe {
      * @return true if the node was removed, false if it was already dead or did not exist
      */
     public boolean removeNode(int nodeId) {
-        if (!activeNodes.get(nodeId)) {
+        if (nodeId <= 0 || !activeNodes.get(nodeId)) {
             return false;
         }
 
@@ -292,7 +292,7 @@ public final class Universe {
      * @return true if the edge was removed, false if it was already dead or did not exist
      */
     public boolean removeEdge(int edgeId) {
-        if (!activeEdges.get(edgeId)) {
+        if (edgeId <= 0 || !activeEdges.get(edgeId)) {
             return false; // Already dead or never existed
         }
 
@@ -303,10 +303,10 @@ public final class Universe {
         int sourceId = edgeSources[edgeId];
         int targetId = edgeTargets[edgeId];
 
-        if (sourceId < nodeOutEdges.length) {
+        if (sourceId > 0 && sourceId < nodeOutEdges.length) {
             nodeOutEdges[sourceId] = removeEdgeId(nodeOutEdges[sourceId], edgeId);
         }
-        if (targetId < nodeInEdges.length) {
+        if (targetId > 0 && targetId < nodeInEdges.length) {
             nodeInEdges[targetId] = removeEdgeId(nodeInEdges[targetId], edgeId);
         }
 
@@ -325,8 +325,8 @@ public final class Universe {
      * @return the source node ID
      */
     public int edgeSource(int edgeId) {
-        if (edgeId >= this.edgeSources.length) {
-            throw new IllegalArgumentException("Edge ID exceeds allocated structural capacity.");
+        if (edgeId <= 0 || edgeId >= this.edgeSources.length || this.edgeSources[edgeId] <= 0) {
+            throw new IllegalArgumentException("Edge ID is invalid or unallocated: " + edgeId);
         }
         return this.edgeSources[edgeId];
     }
@@ -338,14 +338,14 @@ public final class Universe {
      * @return the target node ID
      */
     public int edgeTarget(int edgeId) {
-        if (edgeId >= this.edgeTargets.length) {
-            throw new IllegalArgumentException("Edge ID exceeds allocated structural capacity.");
+        if (edgeId <= 0 || edgeId >= this.edgeTargets.length || this.edgeTargets[edgeId] <= 0) {
+            throw new IllegalArgumentException("Edge ID is invalid or unallocated: " + edgeId);
         }
         return this.edgeTargets[edgeId];
     }
 
     // =========================================================================
-    // 2. PHASE 4/5 ARCHITECTURAL STUBS
+    // 2. GRAPH VIEWS & TRANSACTIONAL PROMOTION
     // =========================================================================
 
     /**
@@ -360,16 +360,20 @@ public final class Universe {
     /**
      * Promotes a write-optimized EphemeralGraph into a read-optimized UniverseGraph.
      * Deep-clones state, translates negative IDs to positive IDs, rewires topology,
-     * and permanently invalidates the ephemeral sandbox.
+     * and resets the ephemeral sandbox deltas.
      *
-     * @param ephemeralGraph The sandbox graph to promote and invalidate.
+     * @param ephemeralGraph The sandbox graph to promote and reset.
      * @return A read-optimized, BitSet-backed view of the promoted topology.
      */
     public UniverseGraph promote(EphemeralGraph ephemeralGraph) {
         Objects.requireNonNull(ephemeralGraph, "EphemeralGraph cannot be null");
+        if (ephemeralGraph.universe() != this) {
+            throw new IllegalArgumentException("Cannot promote an EphemeralGraph belonging to a different Universe.");
+        }
 
         // Local translation map: Ephemeral ID (Negative) -> Universe ID (Positive)
         Map<Integer, Integer> nodeTranslationMap = new HashMap<>();
+        boolean addedNewNodes = false;
 
         // --- PHASE 1: DELETIONS (TOMBSTONES) ---
         // Process edge deletes first to minimize redundant cascading when nodes are deleted
@@ -392,6 +396,7 @@ public final class Universe {
             int newId = this.idGenerator.createNodeId();
             nodeTranslationMap.put(node.id(), newId);
             this.activeNodes.set(newId);
+            addedNewNodes = true;
 
             for (String tag : node.tags()) {
                 this.addNodeTag(newId, tag);
@@ -403,22 +408,18 @@ public final class Universe {
 
         // Iterate ONLY over localEdges()
         for (Edge edge : ephemeralGraph.localEdges()) {
-            int newEdgeId = this.idGenerator.createEdgeId();
-            this.activeEdges.set(newEdgeId);
+            int fromId = edge.from().id();
+            int toId = edge.to().id();
 
-            Integer uSourceId = nodeTranslationMap.get(edge.from().id());
-            Integer uTargetId = nodeTranslationMap.get(edge.to().id());
+            Integer uSourceId = fromId < 0 ? nodeTranslationMap.get(fromId) : (this.hasNode(fromId) ? fromId : null);
+            Integer uTargetId = toId < 0 ? nodeTranslationMap.get(toId) : (this.hasNode(toId) ? toId : null);
 
-            // If a local edge connects to a pre-existing Universe node, use the existing positive ID
             if (uSourceId == null || uTargetId == null) {
-                uSourceId = edge.from().id() >= 0 ? edge.from().id() : uSourceId;
-                uTargetId = edge.to().id() >= 0 ? edge.to().id() : uTargetId;
-
-                if (uSourceId == null || uTargetId == null) {
-                    throw new IllegalStateException("EphemeralGraph topology invariant violated: Edge references unmapped local node.");
-                }
+                throw new IllegalStateException("EphemeralGraph topology invariant violated: Edge references missing or deleted endpoint.");
             }
 
+            int newEdgeId = this.idGenerator.createEdgeId();
+            this.activeEdges.set(newEdgeId);
             this.wireEdge(newEdgeId, uSourceId, uTargetId);
 
             for (String tag : edge.tags()) {
@@ -429,9 +430,11 @@ public final class Universe {
             }
         }
 
-        // --- PHASE 4: INVALIDATION ---
-        ephemeralGraph.clear();
-        incrementModCount();
+        // --- PHASE 4: RESET SANDBOX DELTAS ---
+        ephemeralGraph.resetDeltas();
+        if (addedNewNodes) {
+            incrementModCount();
+        }
 
         // Return a fresh view tied to the newly updated global active sets
         return new UniverseGraph(this, (BitSet) this.activeNodes.clone(), (BitSet) this.activeEdges.clone());
@@ -455,6 +458,7 @@ public final class Universe {
      * @return the number of tags
      */
     public int nodeTagCount(int nodeId) {
+        if (nodeId <= 0) { return 0; }
         int count = 0;
         for (BitSet bits : columnarNodeTags.values()) {
             if (bits.get(nodeId)) { count++; }
@@ -470,6 +474,7 @@ public final class Universe {
      * @return true if the node has the tag, false otherwise
      */
     public boolean hasNodeTag(int nodeId, String tag) {
+        if (nodeId <= 0 || tag == null) { return false; }
         BitSet bits = columnarNodeTags.get(tag);
         return bits != null && bits.get(nodeId);
     }
@@ -482,6 +487,10 @@ public final class Universe {
      * @return true if the tag was added, false if it already existed
      */
     public boolean addNodeTag(int nodeId, String tag) {
+        Objects.requireNonNull(tag, "Tag cannot be null");
+        if (nodeId <= 0) {
+            throw new IllegalArgumentException("Node ID must be strictly positive: " + nodeId);
+        }
         BitSet bits = columnarNodeTags.computeIfAbsent(tag, k -> new BitSet());
         if (bits.get(nodeId)) { return false; }
         bits.set(nodeId);
@@ -497,6 +506,7 @@ public final class Universe {
      * @return true if the tag was removed, false if it did not exist
      */
     public boolean removeNodeTag(int nodeId, String tag) {
+        if (nodeId <= 0 || tag == null) { return false; }
         BitSet bits = columnarNodeTags.get(tag);
         if (bits == null || !bits.get(nodeId)) { return false; }
         bits.clear(nodeId);
@@ -510,6 +520,7 @@ public final class Universe {
      * @param nodeId the node ID
      */
     public void clearNodeTags(int nodeId) {
+        if (nodeId <= 0) { return; }
         boolean modified = false;
         for (BitSet bits : columnarNodeTags.values()) {
             if (bits.get(nodeId)) {
@@ -528,9 +539,10 @@ public final class Universe {
      */
     public Iterator<String> nodeTagsIterator(int nodeId) {
         return new Iterator<String>() {
-            private final long expectedModCount = modCount();
+            private long expectedModCount = modCount();
             private final Iterator<Map.Entry<String, BitSet>> internal = columnarNodeTags.entrySet().iterator();
             private String nextTag = null;
+            private String lastReturnedTag = null;
 
             private void checkForComodification() {
                 if (modCount() != expectedModCount) {
@@ -539,6 +551,7 @@ public final class Universe {
             }
 
             private void advance() {
+                if (nodeId <= 0) { return; }
                 while (nextTag == null && internal.hasNext()) {
                     Map.Entry<String, BitSet> entry = internal.next();
                     if (entry.getValue().get(nodeId)) {
@@ -556,9 +569,19 @@ public final class Universe {
             @Override public String next() {
                 checkForComodification();
                 if (!hasNext()) { throw new NoSuchElementException(); }
-                String res = nextTag;
+                lastReturnedTag = nextTag;
                 nextTag = null;
-                return res;
+                return lastReturnedTag;
+            }
+
+            @Override public void remove() {
+                checkForComodification();
+                if (lastReturnedTag == null) {
+                    throw new IllegalStateException("next() has not been called, or remove() has already been called.");
+                }
+                removeNodeTag(nodeId, lastReturnedTag);
+                lastReturnedTag = null;
+                expectedModCount = modCount();
             }
         };
     }
@@ -585,6 +608,7 @@ public final class Universe {
      * @return the number of attributes
      */
     public int nodeAttributeCount(int nodeId) {
+        if (nodeId <= 0) { return 0; }
         int count = 0;
         for (AttributeValue[] arr : columnarNodeAttributes.values()) {
             if (nodeId < arr.length && arr[nodeId] != null) { count++; }
@@ -600,6 +624,7 @@ public final class Universe {
      * @return true if the node has the attribute, false otherwise
      */
     public boolean hasNodeAttribute(int nodeId, String key) {
+        if (nodeId <= 0 || key == null) { return false; }
         AttributeValue[] arr = columnarNodeAttributes.get(key);
         return arr != null && nodeId < arr.length && arr[nodeId] != null;
     }
@@ -612,6 +637,7 @@ public final class Universe {
      * @return the attribute value, or null if not found
      */
     public AttributeValue getNodeAttribute(int nodeId, String key) {
+        if (nodeId <= 0 || key == null) { return null; }
         AttributeValue[] arr = columnarNodeAttributes.get(key);
         if (arr == null || nodeId >= arr.length) { return null; }
         return arr[nodeId];
@@ -626,6 +652,11 @@ public final class Universe {
      * @return the previous attribute value, or null if it did not exist
      */
     public AttributeValue setNodeAttribute(int nodeId, String key, AttributeValue value) {
+        Objects.requireNonNull(key, "Attribute key cannot be null");
+        Objects.requireNonNull(value, "Attribute value cannot be null");
+        if (nodeId <= 0) {
+            throw new IllegalArgumentException("Node ID must be strictly positive: " + nodeId);
+        }
         ensureNodeAttributeCapacity(key, nodeId);
         AttributeValue[] arr = columnarNodeAttributes.get(key);
         AttributeValue old = arr[nodeId];
@@ -642,6 +673,7 @@ public final class Universe {
      * @return the removed attribute value, or null if it did not exist
      */
     public AttributeValue removeNodeAttribute(int nodeId, String key) {
+        if (nodeId <= 0 || key == null) { return null; }
         AttributeValue[] arr = columnarNodeAttributes.get(key);
         if (arr == null || nodeId >= arr.length) { return null; }
         AttributeValue old = arr[nodeId];
@@ -658,6 +690,7 @@ public final class Universe {
      * @param nodeId the node ID
      */
     public void clearNodeAttributes(int nodeId) {
+        if (nodeId <= 0) { return; }
         boolean modified = false;
         for (AttributeValue[] arr : columnarNodeAttributes.values()) {
             if (nodeId < arr.length && arr[nodeId] != null) {
@@ -677,11 +710,39 @@ public final class Universe {
     public Set<Map.Entry<String, AttributeValue>> nodeAttributeEntrySet(int nodeId) {
         return new java.util.AbstractSet<Map.Entry<String, AttributeValue>>() {
             @Override public int size() { return nodeAttributeCount(nodeId); }
+
+            @Override
+            public boolean contains(Object o) {
+                if (!(o instanceof Map.Entry<?, ?> entry)) { return false; }
+                if (!(entry.getKey() instanceof String key)) { return false; }
+                AttributeValue val = getNodeAttribute(nodeId, key);
+                return val != null && val.equals(entry.getValue());
+            }
+
+            @Override
+            public boolean remove(Object o) {
+                if (!(o instanceof Map.Entry<?, ?> entry)) { return false; }
+                if (!(entry.getKey() instanceof String key)) { return false; }
+                AttributeValue val = getNodeAttribute(nodeId, key);
+                if (val != null && val.equals(entry.getValue())) {
+                    removeNodeAttribute(nodeId, key);
+                    return true;
+                }
+                return false;
+            }
+
+            @Override
+            public void clear() {
+                clearNodeAttributes(nodeId);
+            }
+
             @Override public Iterator<Map.Entry<String, AttributeValue>> iterator() {
                 return new Iterator<Map.Entry<String, AttributeValue>>() {
-                    private final long expectedModCount = modCount();
+                    private long expectedModCount = modCount();
                     private final Iterator<Map.Entry<String, AttributeValue[]>> internal = columnarNodeAttributes.entrySet().iterator();
-                    private Map.Entry<String, AttributeValue> nextEntry = null;
+                    private String nextKey = null;
+                    private AttributeValue nextVal = null;
+                    private String lastReturnedKey = null;
 
                     private void checkForComodification() {
                         if (modCount() != expectedModCount) {
@@ -690,27 +751,51 @@ public final class Universe {
                     }
 
                     private void advance() {
-                        while (nextEntry == null && internal.hasNext()) {
+                        if (nodeId <= 0) { return; }
+                        while (nextKey == null && internal.hasNext()) {
                             Map.Entry<String, AttributeValue[]> entry = internal.next();
                             AttributeValue[] arr = entry.getValue();
                             if (nodeId < arr.length && arr[nodeId] != null) {
-                                nextEntry = new AbstractMap.SimpleImmutableEntry<>(entry.getKey(), arr[nodeId]);
+                                nextKey = entry.getKey();
+                                nextVal = arr[nodeId];
                             }
                         }
                     }
 
                     @Override public boolean hasNext() {
                         checkForComodification();
-                        if (nextEntry == null) { advance(); }
-                        return nextEntry != null;
+                        if (nextKey == null) { advance(); }
+                        return nextKey != null;
                     }
 
                     @Override public Map.Entry<String, AttributeValue> next() {
                         checkForComodification();
                         if (!hasNext()) { throw new NoSuchElementException(); }
-                        Map.Entry<String, AttributeValue> res = nextEntry;
-                        nextEntry = null;
-                        return res;
+                        final String k = nextKey;
+                        final AttributeValue v = nextVal;
+                        lastReturnedKey = k;
+                        nextKey = null;
+                        nextVal = null;
+                        return new AbstractMap.SimpleEntry<>(k, v) {
+                            @Override
+                            public AttributeValue setValue(AttributeValue value) {
+                                Objects.requireNonNull(value, "Attribute value cannot be null");
+                                AttributeValue old = setNodeAttribute(nodeId, k, value);
+                                super.setValue(value);
+                                expectedModCount = modCount();
+                                return old;
+                            }
+                        };
+                    }
+
+                    @Override public void remove() {
+                        checkForComodification();
+                        if (lastReturnedKey == null) {
+                            throw new IllegalStateException("next() has not been called, or remove() has already been called.");
+                        }
+                        removeNodeAttribute(nodeId, lastReturnedKey);
+                        lastReturnedKey = null;
+                        expectedModCount = modCount();
                     }
                 };
             }
@@ -728,6 +813,7 @@ public final class Universe {
      * @return the number of tags
      */
     public int edgeTagCount(int edgeId) {
+        if (edgeId <= 0) { return 0; }
         int count = 0;
         for (BitSet bits : columnarEdgeTags.values()) {
             if (bits.get(edgeId)) { count++; }
@@ -743,6 +829,7 @@ public final class Universe {
      * @return true if the edge has the tag, false otherwise
      */
     public boolean hasEdgeTag(int edgeId, String tag) {
+        if (edgeId <= 0 || tag == null) { return false; }
         BitSet bits = columnarEdgeTags.get(tag);
         return bits != null && bits.get(edgeId);
     }
@@ -755,6 +842,10 @@ public final class Universe {
      * @return true if the tag was added, false if it already existed
      */
     public boolean addEdgeTag(int edgeId, String tag) {
+        Objects.requireNonNull(tag, "Tag cannot be null");
+        if (edgeId <= 0) {
+            throw new IllegalArgumentException("Edge ID must be strictly positive: " + edgeId);
+        }
         BitSet bits = columnarEdgeTags.computeIfAbsent(tag, k -> new BitSet());
         if (bits.get(edgeId)) { return false; }
         bits.set(edgeId);
@@ -770,6 +861,7 @@ public final class Universe {
      * @return true if the tag was removed, false if it did not exist
      */
     public boolean removeEdgeTag(int edgeId, String tag) {
+        if (edgeId <= 0 || tag == null) { return false; }
         BitSet bits = columnarEdgeTags.get(tag);
         if (bits == null || !bits.get(edgeId)) { return false; }
         bits.clear(edgeId);
@@ -783,6 +875,7 @@ public final class Universe {
      * @param edgeId the edge ID
      */
     public void clearEdgeTags(int edgeId) {
+        if (edgeId <= 0) { return; }
         boolean modified = false;
         for (BitSet bits : columnarEdgeTags.values()) {
             if (bits.get(edgeId)) {
@@ -801,9 +894,10 @@ public final class Universe {
      */
     public Iterator<String> edgeTagsIterator(int edgeId) {
         return new Iterator<String>() {
-            private final long expectedModCount = modCount();
+            private long expectedModCount = modCount();
             private final Iterator<Map.Entry<String, BitSet>> internal = columnarEdgeTags.entrySet().iterator();
             private String nextTag = null;
+            private String lastReturnedTag = null;
 
             private void checkForComodification() {
                 if (modCount() != expectedModCount) {
@@ -812,6 +906,7 @@ public final class Universe {
             }
 
             private void advance() {
+                if (edgeId <= 0) { return; }
                 while (nextTag == null && internal.hasNext()) {
                     Map.Entry<String, BitSet> entry = internal.next();
                     if (entry.getValue().get(edgeId)) {
@@ -829,9 +924,19 @@ public final class Universe {
             @Override public String next() {
                 checkForComodification();
                 if (!hasNext()) { throw new NoSuchElementException(); }
-                String res = nextTag;
+                lastReturnedTag = nextTag;
                 nextTag = null;
-                return res;
+                return lastReturnedTag;
+            }
+
+            @Override public void remove() {
+                checkForComodification();
+                if (lastReturnedTag == null) {
+                    throw new IllegalStateException("next() has not been called, or remove() has already been called.");
+                }
+                removeEdgeTag(edgeId, lastReturnedTag);
+                lastReturnedTag = null;
+                expectedModCount = modCount();
             }
         };
     }
@@ -858,6 +963,7 @@ public final class Universe {
      * @return the number of attributes
      */
     public int edgeAttributeCount(int edgeId) {
+        if (edgeId <= 0) { return 0; }
         int count = 0;
         for (AttributeValue[] arr : columnarEdgeAttributes.values()) {
             if (edgeId < arr.length && arr[edgeId] != null) { count++; }
@@ -873,6 +979,7 @@ public final class Universe {
      * @return true if the edge has the attribute, false otherwise
      */
     public boolean hasEdgeAttribute(int edgeId, String key) {
+        if (edgeId <= 0 || key == null) { return false; }
         AttributeValue[] arr = columnarEdgeAttributes.get(key);
         return arr != null && edgeId < arr.length && arr[edgeId] != null;
     }
@@ -885,6 +992,7 @@ public final class Universe {
      * @return the attribute value, or null if not found
      */
     public AttributeValue getEdgeAttribute(int edgeId, String key) {
+        if (edgeId <= 0 || key == null) { return null; }
         AttributeValue[] arr = columnarEdgeAttributes.get(key);
         if (arr == null || edgeId >= arr.length) { return null; }
         return arr[edgeId];
@@ -899,6 +1007,11 @@ public final class Universe {
      * @return the previous attribute value, or null if it did not exist
      */
     public AttributeValue setEdgeAttribute(int edgeId, String key, AttributeValue value) {
+        Objects.requireNonNull(key, "Attribute key cannot be null");
+        Objects.requireNonNull(value, "Attribute value cannot be null");
+        if (edgeId <= 0) {
+            throw new IllegalArgumentException("Edge ID must be strictly positive: " + edgeId);
+        }
         ensureEdgeAttributeCapacity(key, edgeId);
         AttributeValue[] arr = columnarEdgeAttributes.get(key);
         AttributeValue old = arr[edgeId];
@@ -915,6 +1028,7 @@ public final class Universe {
      * @return the removed attribute value, or null if it did not exist
      */
     public AttributeValue removeEdgeAttribute(int edgeId, String key) {
+        if (edgeId <= 0 || key == null) { return null; }
         AttributeValue[] arr = columnarEdgeAttributes.get(key);
         if (arr == null || edgeId >= arr.length) { return null; }
         AttributeValue old = arr[edgeId];
@@ -931,6 +1045,7 @@ public final class Universe {
      * @param edgeId the edge ID
      */
     public void clearEdgeAttributes(int edgeId) {
+        if (edgeId <= 0) { return; }
         boolean modified = false;
         for (AttributeValue[] arr : columnarEdgeAttributes.values()) {
             if (edgeId < arr.length && arr[edgeId] != null) {
@@ -950,11 +1065,39 @@ public final class Universe {
     public Set<Map.Entry<String, AttributeValue>> edgeAttributeEntrySet(int edgeId) {
         return new java.util.AbstractSet<Map.Entry<String, AttributeValue>>() {
             @Override public int size() { return edgeAttributeCount(edgeId); }
+
+            @Override
+            public boolean contains(Object o) {
+                if (!(o instanceof Map.Entry<?, ?> entry)) { return false; }
+                if (!(entry.getKey() instanceof String key)) { return false; }
+                AttributeValue val = getEdgeAttribute(edgeId, key);
+                return val != null && val.equals(entry.getValue());
+            }
+
+            @Override
+            public boolean remove(Object o) {
+                if (!(o instanceof Map.Entry<?, ?> entry)) { return false; }
+                if (!(entry.getKey() instanceof String key)) { return false; }
+                AttributeValue val = getEdgeAttribute(edgeId, key);
+                if (val != null && val.equals(entry.getValue())) {
+                    removeEdgeAttribute(edgeId, key);
+                    return true;
+                }
+                return false;
+            }
+
+            @Override
+            public void clear() {
+                clearEdgeAttributes(edgeId);
+            }
+
             @Override public Iterator<Map.Entry<String, AttributeValue>> iterator() {
                 return new Iterator<Map.Entry<String, AttributeValue>>() {
-                    private final long expectedModCount = modCount();
+                    private long expectedModCount = modCount();
                     private final Iterator<Map.Entry<String, AttributeValue[]>> internal = columnarEdgeAttributes.entrySet().iterator();
-                    private Map.Entry<String, AttributeValue> nextEntry = null;
+                    private String nextKey = null;
+                    private AttributeValue nextVal = null;
+                    private String lastReturnedKey = null;
 
                     private void checkForComodification() {
                         if (modCount() != expectedModCount) {
@@ -963,27 +1106,51 @@ public final class Universe {
                     }
 
                     private void advance() {
-                        while (nextEntry == null && internal.hasNext()) {
+                        if (edgeId <= 0) { return; }
+                        while (nextKey == null && internal.hasNext()) {
                             Map.Entry<String, AttributeValue[]> entry = internal.next();
                             AttributeValue[] arr = entry.getValue();
                             if (edgeId < arr.length && arr[edgeId] != null) {
-                                nextEntry = new AbstractMap.SimpleImmutableEntry<>(entry.getKey(), arr[edgeId]);
+                                nextKey = entry.getKey();
+                                nextVal = arr[edgeId];
                             }
                         }
                     }
 
                     @Override public boolean hasNext() {
                         checkForComodification();
-                        if (nextEntry == null) { advance(); }
-                        return nextEntry != null;
+                        if (nextKey == null) { advance(); }
+                        return nextKey != null;
                     }
 
                     @Override public Map.Entry<String, AttributeValue> next() {
                         checkForComodification();
                         if (!hasNext()) { throw new NoSuchElementException(); }
-                        Map.Entry<String, AttributeValue> res = nextEntry;
-                        nextEntry = null;
-                        return res;
+                        final String k = nextKey;
+                        final AttributeValue v = nextVal;
+                        lastReturnedKey = k;
+                        nextKey = null;
+                        nextVal = null;
+                        return new AbstractMap.SimpleEntry<>(k, v) {
+                            @Override
+                            public AttributeValue setValue(AttributeValue value) {
+                                Objects.requireNonNull(value, "Attribute value cannot be null");
+                                AttributeValue old = setEdgeAttribute(edgeId, k, value);
+                                super.setValue(value);
+                                expectedModCount = modCount();
+                                return old;
+                            }
+                        };
+                    }
+
+                    @Override public void remove() {
+                        checkForComodification();
+                        if (lastReturnedKey == null) {
+                            throw new IllegalStateException("next() has not been called, or remove() has already been called.");
+                        }
+                        removeEdgeAttribute(edgeId, lastReturnedKey);
+                        lastReturnedKey = null;
+                        expectedModCount = modCount();
                     }
                 };
             }

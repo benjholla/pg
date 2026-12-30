@@ -40,7 +40,7 @@ public final class GlobalImmutableSingletonNodeSet extends AbstractSet<Node> imp
         return this;
     }
     @Override
-public NodeSet materialize() {
+    public NodeSet materialize() {
         return this;
     }
 
@@ -49,6 +49,7 @@ public NodeSet materialize() {
         return true;
     }
 
+    @Override
     public int size() {
         return 1;
     }
@@ -67,8 +68,6 @@ public NodeSet materialize() {
     public Optional<Node> one() {
         return Optional.of(element);
     }
-
-
 
     @Override
     public NodeSet intersect(Collection<? extends Node> other) {
@@ -94,7 +93,7 @@ public NodeSet materialize() {
         GlobalNodeSet result = new GlobalNodeSet();
         result.add(element);
         for (Node n : other) {
-            result.add((GlobalNode) n);
+            result.add(n);
         }
         if (result.size() == 1) {
             return this;
@@ -112,5 +111,38 @@ public NodeSet materialize() {
         return new int[]{element.id()};
     }
 
+    @Override
+    public boolean add(Node e) {
+        throw new UnsupportedOperationException("GlobalImmutableSingletonNodeSet is immutable.");
+    }
 
+    @Override
+    public boolean remove(Object o) {
+        throw new UnsupportedOperationException("GlobalImmutableSingletonNodeSet is immutable.");
+    }
+
+    @Override
+    public boolean addAll(Collection<? extends Node> c) {
+        throw new UnsupportedOperationException("GlobalImmutableSingletonNodeSet is immutable.");
+    }
+
+    @Override
+    public boolean removeAll(Collection<?> c) {
+        throw new UnsupportedOperationException("GlobalImmutableSingletonNodeSet is immutable.");
+    }
+
+    @Override
+    public boolean retainAll(Collection<?> c) {
+        throw new UnsupportedOperationException("GlobalImmutableSingletonNodeSet is immutable.");
+    }
+
+    @Override
+    public boolean removeIf(java.util.function.Predicate<? super Node> filter) {
+        throw new UnsupportedOperationException("GlobalImmutableSingletonNodeSet is immutable.");
+    }
+
+    @Override
+    public void clear() {
+        throw new UnsupportedOperationException("GlobalImmutableSingletonNodeSet is immutable.");
+    }
 }

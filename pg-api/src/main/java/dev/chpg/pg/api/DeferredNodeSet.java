@@ -36,8 +36,8 @@ public class DeferredNodeSet extends AbstractSet<Node> implements NodeSet {
      * @param initialPredicate the initial filtering predicate
      */
     public DeferredNodeSet(NodeSet source, Predicate<Node> initialPredicate) {
-        this.source = source;
-        this.combinedPredicate = initialPredicate;
+        this.source = java.util.Objects.requireNonNull(source, "source cannot be null");
+        this.combinedPredicate = java.util.Objects.requireNonNull(initialPredicate, "initialPredicate cannot be null");
     }
 
     @Override
@@ -50,23 +50,28 @@ public class DeferredNodeSet extends AbstractSet<Node> implements NodeSet {
 
     @Override
     public NodeSet withAttribute(String attribute, AttributeValue... values) {
+        AttributeValue[] allowed = (values == null) ? null : values.clone();
         return new DeferredNodeSet(
             this.source,
             this.combinedPredicate.and(node -> {
                 AttributeValue val = node.attributes().get(attribute);
-                if (val == null || values == null || values.length == 0) { return false; }
-                return java.util.Arrays.asList(values).contains(val);
+                if (val == null || allowed == null || allowed.length == 0) { return false; }
+                for (AttributeValue v : allowed) {
+                    if (java.util.Objects.equals(val, v)) { return true; }
+                }
+                return false;
             })
         );
     }
 
     @Override
     public NodeSet withAnyTag(String... tags) {
+        String[] expected = (tags == null) ? null : tags.clone();
         return new DeferredNodeSet(
             this.source,
             this.combinedPredicate.and(node -> {
-                if (tags == null || tags.length == 0) { return false; }
-                for (String tag : tags) {
+                if (expected == null || expected.length == 0) { return false; }
+                for (String tag : expected) {
                     if (node.tags().contains(tag)) { return true; }
                 }
                 return false;
@@ -76,11 +81,12 @@ public class DeferredNodeSet extends AbstractSet<Node> implements NodeSet {
 
     @Override
     public NodeSet withAllTags(String... tags) {
+        String[] expected = (tags == null) ? null : tags.clone();
         return new DeferredNodeSet(
             this.source,
             this.combinedPredicate.and(node -> {
-                if (tags == null || tags.length == 0) { return false; }
-                for (String tag : tags) {
+                if (expected == null || expected.length == 0) { return false; }
+                for (String tag : expected) {
                     if (!node.tags().contains(tag)) { return false; }
                 }
                 return true;
@@ -94,7 +100,7 @@ public class DeferredNodeSet extends AbstractSet<Node> implements NodeSet {
         for (Node n : this) {
             materialized.add(n);
         }
-        return materialized.isEmpty() ? NodeSet.empty() : new GenericImmutableNodeSet(java.util.Collections.unmodifiableSet(materialized));
+        return materialized.isEmpty() ? NodeSet.empty() : new GenericImmutableNodeSet(materialized);
     }
 
     @Override
@@ -111,6 +117,7 @@ public class DeferredNodeSet extends AbstractSet<Node> implements NodeSet {
 
     @Override
     public NodeSet intersect(Collection<? extends Node> other) {
+        java.util.Objects.requireNonNull(other, "other cannot be null");
         return new DeferredNodeSet(
             this.source,
             this.combinedPredicate.and(other::contains)
@@ -119,6 +126,7 @@ public class DeferredNodeSet extends AbstractSet<Node> implements NodeSet {
 
     @Override
     public NodeSet difference(Collection<? extends Node> other) {
+        java.util.Objects.requireNonNull(other, "other cannot be null");
         return new DeferredNodeSet(
             this.source,
             this.combinedPredicate.and(n -> !other.contains(n))
@@ -127,12 +135,13 @@ public class DeferredNodeSet extends AbstractSet<Node> implements NodeSet {
 
     @Override
     public NodeSet union(Collection<? extends Node> other) {
+        java.util.Objects.requireNonNull(other, "other cannot be null");
         return materialize().union(other);
     }
 
     @Override
     public Set<Integer> ids() {
-        Set<Integer> ids = new java.util.HashSet<>((int) (size() / 0.75f) + 1);
+        Set<Integer> ids = new java.util.HashSet<>();
         for (Node node : this) {
             ids.add(node.id());
         }
@@ -141,12 +150,15 @@ public class DeferredNodeSet extends AbstractSet<Node> implements NodeSet {
 
     @Override
     public int[] toIdArray() {
-        int[] result = new int[size()];
+        int[] result = new int[16];
         int i = 0;
         for (Node node : this) {
+            if (i == result.length) {
+                result = java.util.Arrays.copyOf(result, result.length * 2);
+            }
             result[i++] = node.id();
         }
-        return result;
+        return i == result.length ? result : java.util.Arrays.copyOf(result, i);
     }
 
     @Override
@@ -188,7 +200,6 @@ public class DeferredNodeSet extends AbstractSet<Node> implements NodeSet {
         };
     }
 
-
     @Override
     public boolean isSizeKnown() {
         return false;
@@ -203,6 +214,7 @@ public class DeferredNodeSet extends AbstractSet<Node> implements NodeSet {
     public boolean isEmpty() {
         return !iterator().hasNext();
     }
+
     /**
      * Computes the size of this deferred set by evaluating the pipeline.
      * <p>
@@ -218,5 +230,40 @@ public class DeferredNodeSet extends AbstractSet<Node> implements NodeSet {
             count++;
         }
         return count;
+    }
+
+    @Override
+    public boolean add(Node e) {
+        throw new UnsupportedOperationException("DeferredNodeSet is unmodifiable.");
+    }
+
+    @Override
+    public boolean remove(Object o) {
+        throw new UnsupportedOperationException("DeferredNodeSet is unmodifiable.");
+    }
+
+    @Override
+    public boolean addAll(Collection<? extends Node> c) {
+        throw new UnsupportedOperationException("DeferredNodeSet is unmodifiable.");
+    }
+
+    @Override
+    public boolean removeAll(Collection<?> c) {
+        throw new UnsupportedOperationException("DeferredNodeSet is unmodifiable.");
+    }
+
+    @Override
+    public boolean retainAll(Collection<?> c) {
+        throw new UnsupportedOperationException("DeferredNodeSet is unmodifiable.");
+    }
+
+    @Override
+    public boolean removeIf(Predicate<? super Node> filter) {
+        throw new UnsupportedOperationException("DeferredNodeSet is unmodifiable.");
+    }
+
+    @Override
+    public void clear() {
+        throw new UnsupportedOperationException("DeferredNodeSet is unmodifiable.");
     }
 }

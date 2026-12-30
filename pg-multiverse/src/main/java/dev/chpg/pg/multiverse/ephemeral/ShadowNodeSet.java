@@ -2,6 +2,9 @@ package dev.chpg.pg.multiverse.ephemeral;
 
 import dev.chpg.pg.api.Node;
 import dev.chpg.pg.api.NodeSet;
+import dev.chpg.pg.multiverse.universe.UniverseImmutableNodeSet;
+import dev.chpg.pg.multiverse.universe.UniverseImmutableSingletonNodeSet;
+import dev.chpg.pg.multiverse.universe.UniverseNode;
 import dev.chpg.pg.multiverse.universe.UniverseNodeSet;
 
 import java.util.BitSet;
@@ -37,9 +40,19 @@ public class ShadowNodeSet implements NodeSet {
      * @param localAdds the uncommitted ephemeral additions
      */
     public ShadowNodeSet(EphemeralGraph context, NodeSet backingSet, Set<Node> localAdds) {
-        this.transactionContext = context;
-        this.backingSet = backingSet;
-        this.localAdds = localAdds;
+        this.transactionContext = Objects.requireNonNull(context, "Transaction context cannot be null");
+        this.backingSet = Objects.requireNonNull(backingSet, "Backing NodeSet cannot be null");
+        this.localAdds = Objects.requireNonNull(localAdds, "Local additions cannot be null");
+    }
+
+    private UniverseNodeSet toEffectiveUniverseSet(NodeSet set, BitSet tombstones) {
+        BitSet bits = new BitSet();
+        for (int id : set.ids()) {
+            if (id > 0 && !tombstones.get(id)) {
+                bits.set(id);
+            }
+        }
+        return new UniverseNodeSet(this.transactionContext.universe(), bits);
     }
 
     // --- The Strict Algebra Firewall ---
@@ -50,7 +63,10 @@ public class ShadowNodeSet implements NodeSet {
             if (shadow.transactionContext.universe() != this.transactionContext.universe()) {
                 throw new IllegalArgumentException("Cross-universe contamination: Shadow sets belong to different universes.");
             }
-            return shadow.backingSet;
+            if (shadow.transactionContext == this.transactionContext) {
+                return shadow.backingSet;
+            }
+            return toEffectiveUniverseSet(shadow.backingSet, shadow.transactionContext.getTombstonedNodeIds());
         }
 
         if (other instanceof UniverseNodeSet universeSet) {
@@ -60,12 +76,42 @@ public class ShadowNodeSet implements NodeSet {
             return universeSet;
         }
 
+        if (other instanceof UniverseImmutableNodeSet universeImmutableSet) {
+            if (universeImmutableSet.universe() != this.transactionContext.universe()) {
+                throw new IllegalArgumentException("Cross-universe contamination: Universe sets do not match.");
+            }
+            return toEffectiveUniverseSet(universeImmutableSet, new BitSet());
+        }
+
+        if (other instanceof UniverseImmutableSingletonNodeSet universeSingleton) {
+            if (universeSingleton.universe() != this.transactionContext.universe()) {
+                throw new IllegalArgumentException("Cross-universe contamination: Universe sets do not match.");
+            }
+            BitSet bits = new BitSet();
+            bits.set(universeSingleton.one().get().id());
+            return new UniverseNodeSet(this.transactionContext.universe(), bits);
+        }
+
         if (other instanceof EphemeralNodeSet ||
             other instanceof EphemeralImmutableNodeSet ||
             other instanceof EphemeralImmutableSingletonNodeSet ||
             other instanceof EphemeralUnmodifiableLiveNodeSet ||
             other.isEmpty()) {
-            return new UniverseNodeSet(this.transactionContext.universe(), new java.util.BitSet());
+            BitSet positiveBits = new BitSet();
+            for (Node n : other) {
+                if (n instanceof UniverseNode un) {
+                    if (un.universe() != this.transactionContext.universe()) {
+                        throw new IllegalArgumentException("Cross-universe contamination: Node belongs to a different universe.");
+                    }
+                    positiveBits.set(un.id());
+                } else if (n instanceof ShadowNode sn) {
+                    if (sn.universe() != this.transactionContext.universe()) {
+                        throw new IllegalArgumentException("Cross-universe contamination: ShadowNode belongs to a different universe.");
+                    }
+                    positiveBits.set(sn.id());
+                }
+            }
+            return new UniverseNodeSet(this.transactionContext.universe(), positiveBits);
         }
 
         // FAIL FAST: No more silent filtering or fallback arrays
@@ -74,16 +120,23 @@ public class ShadowNodeSet implements NodeSet {
         );
     }
 
-    // Add this helper method right below unwrapForAlgebra
     private Set<Node> extractLocalDelta(Collection<? extends Node> other) {
         if (other instanceof ShadowNodeSet shadow) {
             return shadow.localAdds;
         }
-        if (other instanceof UniverseNodeSet) {
+        if (other instanceof UniverseNodeSet ||
+            other instanceof UniverseImmutableNodeSet ||
+            other instanceof UniverseImmutableSingletonNodeSet) {
             return Collections.emptySet(); // Core baselines have no local delta
         }
-        // If it survived unwrapForAlgebra, it is a valid, pure-local Ephemeral set
-        return new HashSet<>(other);
+        // Only keep negative-ID local additions; positive-ID elements are handled in backingSet
+        Set<Node> locals = new HashSet<>();
+        for (Node n : other) {
+            if (n.id() < 0) {
+                locals.add(n);
+            }
+        }
+        return locals;
     }
 
     @Override
@@ -195,13 +248,14 @@ public class ShadowNodeSet implements NodeSet {
         if (localAdds.contains(node)) { return true; }
 
         if (node.id() >= 0 && transactionContext.getTombstonedNodeIds().get(node.id())) {
-             return false;
+            return false;
         }
 
-        // Unwrap the ShadowNode and query the Universe directly
-        // to bypass the UniverseNodeSet's strict object equality checks.
         if (node instanceof ShadowNode sn) {
-             return transactionContext.universe().hasNode(sn.id());
+            if (sn.universe() != transactionContext.universe()) {
+                return false;
+            }
+            return backingSet.contains(sn.backingNode());
         }
 
         return backingSet.contains(node);
@@ -209,6 +263,7 @@ public class ShadowNodeSet implements NodeSet {
 
     @Override
     public boolean containsAll(Collection<?> c) {
+        Objects.requireNonNull(c, "Collection cannot be null");
         for (Object o : c) {
             if (!contains(o)) { return false; }
         }
@@ -241,7 +296,7 @@ public class ShadowNodeSet implements NodeSet {
         for (Node n : localAdds) {
             res.add(n.id());
         }
-        return res;
+        return Collections.unmodifiableSet(res);
     }
 
     @Override
@@ -251,7 +306,8 @@ public class ShadowNodeSet implements NodeSet {
 
     @Override
     public Optional<Node> one() {
-        return iterator().hasNext() ? Optional.of(iterator().next()) : Optional.empty();
+        Iterator<Node> it = iterator();
+        return it.hasNext() ? Optional.of(it.next()) : Optional.empty();
     }
 
     @Override
@@ -284,4 +340,46 @@ public class ShadowNodeSet implements NodeSet {
 
     @Override
     public <T> T[] toArray(T[] a) { return materialize().toArray(a); }
+
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) {
+            return true;
+        }
+        if (!(o instanceof Set<?> other)) {
+            return false;
+        }
+        if (this.size() != other.size()) {
+            return false;
+        }
+        try {
+            return containsAll(other);
+        } catch (ClassCastException | NullPointerException unused) {
+            return false;
+        }
+    }
+
+    @Override
+    public int hashCode() {
+        int h = 0;
+        for (Node n : this) {
+            h += n.hashCode();
+        }
+        return h;
+    }
+
+    @Override
+    public String toString() {
+        StringBuilder sb = new StringBuilder("[");
+        boolean first = true;
+        for (Node n : this) {
+            if (!first) {
+                sb.append(", ");
+            }
+            sb.append(n);
+            first = false;
+        }
+        sb.append("]");
+        return sb.toString();
+    }
 }

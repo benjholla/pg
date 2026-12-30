@@ -3,8 +3,11 @@ package dev.chpg.pg.io;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
+import java.util.Objects;
 import java.util.Optional;
 
 import dev.chpg.pg.api.AttributeValue;
@@ -24,11 +27,14 @@ import dev.chpg.pg.api.NodeFactory;
  * An 8MB chunk size perfectly hits the mechanical sweet spot, allowing the Linux kernel
  * read-ahead prefetcher to run flawlessly while remaining within the CPU L3 cache.
  *
- * The chunking logic is strictly controlled by ensureBytes() to handle dynamic metadata sizes.
+ * The chunking logic is strictly bounded to the payload region (excluding the 6-byte magic footer)
+ * and controlled by ensureBytes() to handle dynamic metadata sizes.
  */
 public class DirectGraphBufferReader {
 
     private static final int DEFAULT_BUFFER_SIZE = 8 * 1024 * 1024; // 8MB
+    private static final int FOOTER_LENGTH = 6;
+    private static final int MAX_SUPPORTED_NODES = 1 << 29;
 
     private static final byte TYPE_STRING = 0;
     private static final byte TYPE_BOOLEAN = 1;
@@ -55,36 +61,46 @@ public class DirectGraphBufferReader {
      * @param targetGraph the graph to populate
      * @param nodeFactory the factory to create nodes
      * @param edgeFactory the factory to create edges
-     * @param bufferSize the size of the read buffer
+     * @param bufferSize the size of the read buffer (must be at least 12 bytes)
      * @throws IOException if an I/O error occurs
      */
     public static void read(FileChannel channel, Graph targetGraph, NodeFactory nodeFactory, EdgeFactory edgeFactory, int bufferSize) throws IOException {
+        Objects.requireNonNull(channel, "channel cannot be null");
+        Objects.requireNonNull(targetGraph, "targetGraph cannot be null");
+        Objects.requireNonNull(nodeFactory, "nodeFactory cannot be null");
+        Objects.requireNonNull(edgeFactory, "edgeFactory cannot be null");
+        if (bufferSize < DirectGraphBufferWriter.MIN_BUFFER_SIZE) {
+            throw new IllegalArgumentException(
+                "bufferSize must be at least " + DirectGraphBufferWriter.MIN_BUFFER_SIZE + " bytes: " + bufferSize
+            );
+        }
+
         // 1. Footer Validation (Jump to end)
         long fileSize = channel.size();
-        if (fileSize < 10) { // 4(header) + 6(footer) = 10 bytes min
+        if (fileSize < FOOTER_LENGTH) {
             throw new CorruptedGraphBufferException("File is too small to be a valid DirectGraphBuffer.");
         }
 
-        channel.position(fileSize - 6);
-        ByteBuffer footerBuffer = ByteBuffer.allocate(6);
-        int readBytes = channel.read(footerBuffer);
-        if (readBytes != 6) {
-            throw new CorruptedGraphBufferException("Failed to read magic footer.");
+        channel.position(fileSize - FOOTER_LENGTH);
+        ByteBuffer footerBuffer = ByteBuffer.allocate(FOOTER_LENGTH);
+        while (footerBuffer.hasRemaining()) {
+            int r = channel.read(footerBuffer);
+            if (r == -1) {
+                throw new CorruptedGraphBufferException("Failed to read magic footer.");
+            }
         }
 
-        if (!Arrays.equals(footerBuffer.array(), DirectGraphBufferWriter.MAGIC_FOOTER)) {
+        if (!DirectGraphBufferWriter.matchesMagicFooter(footerBuffer.array())) {
             throw new CorruptedGraphBufferException("Invalid magic footer. Corrupted or incomplete DirectGraphBuffer.");
         }
 
-        // 2. Rewind and Read Header
+        // 2. Rewind and Read Header (strictly bounded to [0, payloadLimit))
         channel.position(0);
-        ByteBuffer buffer = ByteBuffer.allocate(bufferSize);
-        buffer.clear();
-        fillBuffer(channel, buffer);
+        long payloadLimit = Math.max(0L, channel.size() - FOOTER_LENGTH);
+        BoundedBufferReader reader = new BoundedBufferReader(channel, ByteBuffer.allocate(bufferSize), payloadLimit);
+        reader.ensureBytes(12);
 
-        ensureBytes(12, channel, buffer);
-
-        int header = buffer.getInt();
+        int header = reader.getInt();
         if (header != DirectGraphBufferWriter.MAGIC_HEADER) {
             throw new CorruptedGraphBufferException(
                 String.format("Invalid magic header. Expected 0x%08X but found 0x%08X. This is not a valid DirectGraphBuffer file.",
@@ -92,87 +108,114 @@ public class DirectGraphBufferReader {
             );
         }
 
-        int totalNodes = buffer.getInt();
-        int totalEdges = buffer.getInt();
+        int totalNodes = reader.getInt();
+        int totalEdges = reader.getInt();
+        if (totalNodes < 0) {
+            throw new CorruptedGraphBufferException("Total node count cannot be negative: " + totalNodes);
+        }
+        if (totalEdges < 0) {
+            throw new CorruptedGraphBufferException("Total edge count cannot be negative: " + totalEdges);
+        }
+        if (totalNodes > MAX_SUPPORTED_NODES) {
+            throw new CorruptedGraphBufferException("Total node count exceeds supported maximum: " + totalNodes);
+        }
 
         // 3. Read Dictionary
-        String[] dictionary = readDictionary(channel, buffer);
+        String[] dictionary = readDictionary(reader);
+
+        // Validate minimum payload bytes required for nodes (12B each) and edges (20B each) BEFORE allocating IntIntMap
+        long minTopologyBytes = totalNodes * 12L + totalEdges * 20L;
+        if (minTopologyBytes > reader.remainingPayloadBytes()) {
+            throw new CorruptedGraphBufferException(
+                "Header counts (nodes=" + totalNodes + ", edges=" + totalEdges + ") imply more bytes ("
+                + minTopologyBytes + ") than exist in the remaining payload (" + reader.remainingPayloadBytes() + ")."
+            );
+        }
 
         // Pre-allocate custom IntIntMap
         IntIntMap translationMap = new IntIntMap(totalNodes);
 
         // 4. Node Phase (Pass 1)
-        readNodes(channel, buffer, targetGraph, nodeFactory, totalNodes, dictionary, translationMap);
+        readNodes(reader, targetGraph, nodeFactory, totalNodes, dictionary, translationMap);
 
         // 5. Edge Phase (Pass 2)
-        readEdges(channel, buffer, targetGraph, edgeFactory, totalEdges, dictionary, translationMap);
+        readEdges(reader, targetGraph, edgeFactory, totalEdges, dictionary, translationMap);
+
+        // 6. Verify exact consumption of payload (no trailing unparsed garbage before footer)
+        if (reader.remainingPayloadBytes() != 0) {
+            throw new CorruptedGraphBufferException(
+                "Unexpected trailing payload bytes before magic footer: " + reader.remainingPayloadBytes() + " bytes remaining."
+            );
+        }
     }
 
-    private static String[] readDictionary(FileChannel channel, ByteBuffer buffer) throws IOException {
-        ensureBytes(4, channel, buffer);
-        int dictionarySize = buffer.getInt();
+    private static String[] readDictionary(BoundedBufferReader reader) throws IOException {
+        reader.ensureBytes(4);
+        int dictionarySize = reader.getInt();
 
-        long remainingBytes = buffer.remaining() + (channel.size() - channel.position());
         if (dictionarySize < 0) {
             throw new CorruptedGraphBufferException("Dictionary size cannot be negative: " + dictionarySize);
         }
-        if (dictionarySize * 4L > remainingBytes) {
+        if (dictionarySize * 4L > reader.remainingPayloadBytes()) {
             throw new CorruptedGraphBufferException("Dictionary size " + dictionarySize + " implies more bytes than exist in the physical file.");
         }
+
+        CharsetDecoder utf8Decoder = StandardCharsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT);
 
         String[] dictionary = new String[dictionarySize];
 
         for (int i = 0; i < dictionarySize; i++) {
-            ensureBytes(4, channel, buffer);
-            int strLen = buffer.getInt();
+            reader.ensureBytes(4);
+            int strLen = reader.getInt();
 
             if (strLen < 0) {
                 throw new CorruptedGraphBufferException("String length cannot be negative: " + strLen);
             }
-            if (strLen > 1024 * 1024) {
+            if (strLen > DirectGraphBufferWriter.MAX_STRING_BYTES) {
                 throw new CorruptedGraphBufferException("String length " + strLen + " bytes exceeds the 1MB ceiling limit.");
             }
-            // Optimization: avoid channel.size() and channel.position() syscalls on every loop iteration
-            // We know we can read up to `strLen` bytes safely without querying the channel size again
-            // if we just verify the total bytes we've read so far vs the total file size (which is an
-            // optimization we can apply by checking remainingBytes when it doesn't fit in the buffer).
-            // Actually, a simpler way is just to check if strLen > buffer.remaining() + channel.size() - channel.position()
-            // ONLY if strLen > buffer.remaining(), because if it fits in the buffer, it must be safe!
-            if (strLen > buffer.remaining()) {
-                long currentRemainingBytes = buffer.remaining() + (channel.size() - channel.position());
-                if (strLen > currentRemainingBytes) {
-                    throw new CorruptedGraphBufferException("String length " + strLen + " exceeds available bytes in the physical file.");
-                }
+            if (strLen > reader.remainingPayloadBytes()) {
+                throw new CorruptedGraphBufferException("String length " + strLen + " exceeds available bytes in the physical file.");
             }
 
-            ensureBytes(strLen, channel, buffer);
-            byte[] strBytes = new byte[strLen];
-            buffer.get(strBytes);
-            dictionary[i] = new String(strBytes, StandardCharsets.UTF_8);
+            byte[] strBytes = reader.readChunkedBytes(strLen, "dictionary entry " + i);
+            try {
+                dictionary[i] = utf8Decoder.decode(ByteBuffer.wrap(strBytes)).toString();
+            } catch (CharacterCodingException e) {
+                throw new CorruptedGraphBufferException("Invalid UTF-8 encoding in dictionary entry " + i + ": " + e.getMessage());
+            }
         }
         return dictionary;
     }
 
-    private static void readNodes(FileChannel channel, ByteBuffer buffer, Graph targetGraph, NodeFactory nodeFactory, int totalNodes, String[] dictionary, IntIntMap translationMap) throws IOException {
+    private static void readNodes(BoundedBufferReader reader, Graph targetGraph, NodeFactory nodeFactory, int totalNodes, String[] dictionary, IntIntMap translationMap) throws IOException {
         for (int i = 0; i < totalNodes; i++) {
-            ensureBytes(4, channel, buffer);
-            int fileNodeId = buffer.getInt();
+            reader.ensureBytes(4);
+            int fileNodeId = reader.getInt();
+            if (fileNodeId == IntIntMap.EMPTY) {
+                throw new CorruptedGraphBufferException("Node ID cannot be Integer.MIN_VALUE (reserved sentinel).");
+            }
+            if (translationMap.containsKey(fileNodeId)) {
+                throw new CorruptedGraphBufferException("Duplicate node ID detected in .dgb file: " + fileNodeId);
+            }
 
             Node newNode = nodeFactory.createNode();
 
-            readTagsAndAttributes(channel, buffer, newNode, dictionary, fileNodeId);
+            readTagsAndAttributes(reader, newNode, dictionary, fileNodeId);
 
             targetGraph.addNode(newNode);
             translationMap.put(fileNodeId, newNode.id());
         }
     }
 
-    private static void readEdges(FileChannel channel, ByteBuffer buffer, Graph targetGraph, EdgeFactory edgeFactory, int totalEdges, String[] dictionary, IntIntMap translationMap) throws IOException {
+    private static void readEdges(BoundedBufferReader reader, Graph targetGraph, EdgeFactory edgeFactory, int totalEdges, String[] dictionary, IntIntMap translationMap) throws IOException {
         for (int i = 0; i < totalEdges; i++) {
-            ensureBytes(12, channel, buffer);
-            int fileEdgeId = buffer.getInt();
-            int fileFromId = buffer.getInt();
-            int fileToId = buffer.getInt();
+            reader.ensureBytes(12);
+            int fileEdgeId = reader.getInt();
+            int fileFromId = reader.getInt();
+            int fileToId = reader.getInt();
 
             int actualFromId = translationMap.get(fileFromId);
             if (actualFromId == IntIntMap.EMPTY) {
@@ -193,61 +236,76 @@ public class DirectGraphBufferReader {
 
             Edge newEdge = edgeFactory.createEdge(fromNodeOpt.get(), toNodeOpt.get());
 
-            readTagsAndAttributes(channel, buffer, newEdge, dictionary, fileEdgeId);
+            readTagsAndAttributes(reader, newEdge, dictionary, fileEdgeId);
 
             targetGraph.addEdge(newEdge);
         }
     }
 
-    private static void readTagsAndAttributes(FileChannel channel, ByteBuffer buffer, GraphElement element, String[] dictionary, int elementId) throws IOException {
-        ensureBytes(4, channel, buffer);
-        int tagCount = buffer.getInt();
+    private static void readTagsAndAttributes(BoundedBufferReader reader, GraphElement element, String[] dictionary, int elementId) throws IOException {
+        reader.ensureBytes(4);
+        int tagCount = reader.getInt();
+        if (tagCount < 0) {
+            throw new CorruptedGraphBufferException("Tag count cannot be negative: " + tagCount + " for element ID: " + elementId);
+        }
+        if (tagCount * 4L > reader.remainingPayloadBytes()) {
+            throw new CorruptedGraphBufferException("Tag count " + tagCount + " implies more bytes than exist in the remaining payload for element ID: " + elementId);
+        }
         for (int j = 0; j < tagCount; j++) {
-            ensureBytes(4, channel, buffer);
-            int dictId = buffer.getInt();
+            reader.ensureBytes(4);
+            int dictId = reader.getInt();
             if (dictId < 0 || dictId >= dictionary.length) {
                 throw new CorruptedGraphBufferException("Dictionary ID out of bounds: " + dictId + ". The dictionary only contains " + dictionary.length + " entries. The .dgb file is corrupted while parsing tags for element ID: " + elementId);
             }
             element.tags().add(dictionary[dictId]);
         }
 
-        ensureBytes(4, channel, buffer);
-        int attrCount = buffer.getInt();
+        reader.ensureBytes(4);
+        int attrCount = reader.getInt();
+        if (attrCount < 0) {
+            throw new CorruptedGraphBufferException("Attribute count cannot be negative: " + attrCount + " for element ID: " + elementId);
+        }
+        if (attrCount * 5L > reader.remainingPayloadBytes()) {
+            throw new CorruptedGraphBufferException("Attribute count " + attrCount + " implies more bytes than exist in the remaining payload for element ID: " + elementId);
+        }
         for (int j = 0; j < attrCount; j++) {
-            ensureBytes(5, channel, buffer); // key dictId (4) + type marker (1)
-            int keyDictId = buffer.getInt();
+            reader.ensureBytes(5); // key dictId (4) + type marker (1)
+            int keyDictId = reader.getInt();
             if (keyDictId < 0 || keyDictId >= dictionary.length) {
                 throw new CorruptedGraphBufferException("Dictionary ID out of bounds: " + keyDictId + ". The dictionary only contains " + dictionary.length + " entries. The .dgb file is corrupted while parsing attributes for element ID: " + elementId);
             }
             String key = dictionary[keyDictId];
 
-            byte marker = buffer.get();
+            byte marker = reader.get();
             AttributeValue attrValue;
 
             if (marker == TYPE_STRING) {
-                ensureBytes(4, channel, buffer);
-                int valDictId = buffer.getInt();
+                reader.ensureBytes(4);
+                int valDictId = reader.getInt();
                 if (valDictId < 0 || valDictId >= dictionary.length) {
                     throw new CorruptedGraphBufferException("Dictionary ID out of bounds: " + valDictId + ". The dictionary only contains " + dictionary.length + " entries. The .dgb file is corrupted while parsing attributes for element ID: " + elementId);
                 }
                 attrValue = AttributeValue.value(dictionary[valDictId]);
             } else if (marker == TYPE_BOOLEAN) {
-                ensureBytes(1, channel, buffer);
-                byte b = buffer.get();
-                attrValue = AttributeValue.value(b != 0);
+                reader.ensureBytes(1);
+                byte b = reader.get();
+                if (b != 0 && b != 1) {
+                    throw new CorruptedGraphBufferException("Invalid boolean byte value " + b + " for element ID: " + elementId);
+                }
+                attrValue = AttributeValue.value(b == 1);
             } else if (marker == TYPE_INT) {
-                ensureBytes(4, channel, buffer);
-                attrValue = AttributeValue.value(buffer.getInt());
+                reader.ensureBytes(4);
+                attrValue = AttributeValue.value(reader.getInt());
             } else if (marker == TYPE_LONG) {
-                ensureBytes(8, channel, buffer);
-                attrValue = AttributeValue.value(buffer.getLong());
+                reader.ensureBytes(8);
+                attrValue = AttributeValue.value(reader.getLong());
             } else if (marker == TYPE_DOUBLE) {
-                ensureBytes(8, channel, buffer);
-                attrValue = AttributeValue.value(buffer.getDouble());
+                reader.ensureBytes(8);
+                attrValue = AttributeValue.value(reader.getDouble());
             } else if (marker == TYPE_BYTE_ARRAY) {
-                ensureBytes(4, channel, buffer);
-                int len = buffer.getInt();
-                byte[] data = readByteArrayTieredStrategy(len, channel, buffer, elementId);
+                reader.ensureBytes(4);
+                int len = reader.getInt();
+                byte[] data = readByteArrayTieredStrategy(len, reader, elementId);
                 attrValue = AttributeValue.value(data);
             } else {
                 throw new CorruptedGraphBufferException("Invalid attribute type marker detected: " + marker + ". Expected a value between 0 and 5 while parsing attributes for GraphElement ID: " + elementId);
@@ -262,71 +320,115 @@ public class DirectGraphBufferReader {
      * Continuously pulls from the buffer and refills it until the entire array is read,
      * cleanly handling data boundaries that span across chunks.
      */
-    private static byte[] readByteArrayTieredStrategy(int len, FileChannel channel, ByteBuffer buffer, int elementId) throws IOException {
-        long remainingBytes = buffer.remaining() + (channel.size() - channel.position());
+    private static byte[] readByteArrayTieredStrategy(int len, BoundedBufferReader reader, int elementId) throws IOException {
         if (len < 0) {
             throw new CorruptedGraphBufferException("Byte array length cannot be negative: " + len + " for element ID: " + elementId);
         }
-        if (len > 16 * 1024 * 1024) {
+        if (len > DirectGraphBufferWriter.MAX_BYTE_ARRAY_BYTES) {
             throw new CorruptedGraphBufferException("Byte array length " + len + " bytes exceeds the 16MB ceiling limit for element ID: " + elementId);
         }
-        if (len > remainingBytes) {
+        if (len > reader.remainingPayloadBytes()) {
             throw new CorruptedGraphBufferException("Byte array length " + len + " exceeds available bytes in the physical file for element ID: " + elementId);
         }
 
-        byte[] data = new byte[len];
-        int offset = 0;
-        while (offset < len) {
-            int remainingInBuffer = buffer.remaining();
-            if (remainingInBuffer == 0) {
-                compactAndRefill(channel, buffer);
-                remainingInBuffer = buffer.remaining();
-                if (remainingInBuffer == 0) {
-                    throw new CorruptedGraphBufferException("Unexpected end of file while reading byte array for element ID: " + elementId);
+        return reader.readChunkedBytes(len, "byte array for element ID: " + elementId);
+    }
+
+    /**
+     * Buffered reader strictly capped at {@code payloadLimit} so the trailing 6-byte magic footer
+     * is never visible to payload parsing.
+     */
+    private static final class BoundedBufferReader {
+        private final FileChannel channel;
+        private final ByteBuffer buffer;
+        private final long payloadLimit;
+        private long channelBytesRead = 0L;
+
+        BoundedBufferReader(FileChannel channel, ByteBuffer buffer, long payloadLimit) throws IOException {
+            this.channel = channel;
+            this.buffer = buffer;
+            this.payloadLimit = payloadLimit;
+            this.buffer.clear();
+            fillFromChannel();
+            this.buffer.flip();
+        }
+
+        long remainingPayloadBytes() {
+            return (payloadLimit - channelBytesRead) + buffer.remaining();
+        }
+
+        void ensureBytes(int requiredBytes) throws IOException {
+            if (buffer.remaining() < requiredBytes) {
+                compactAndRefill();
+                if (buffer.remaining() < requiredBytes) {
+                    throw new CorruptedGraphBufferException(
+                        "Unexpected end of file. Required " + requiredBytes + " bytes but only " +
+                        buffer.remaining() + " were available. The .dgb file is truncated."
+                    );
                 }
             }
-            int bytesToRead = Math.min(len - offset, remainingInBuffer);
-            buffer.get(data, offset, bytesToRead);
-            offset += bytesToRead;
         }
-        return data;
-    }
 
-    /**
-     * Guarantees that the buffer has at least requiredBytes available for reading.
-     * If not, it compacts the remaining unread bytes to the front and refills the buffer from the channel.
-     * This strictly controls the chunking logic to handle dynamic metadata sizes without clearing state.
-     */
-    private static void ensureBytes(int requiredBytes, FileChannel channel, ByteBuffer buffer) throws IOException {
-        if (buffer.remaining() < requiredBytes) {
-            compactAndRefill(channel, buffer);
-            if (buffer.remaining() < requiredBytes) {
-                // If the channel has reached EOF and we STILL don't have enough bytes,
-                // it is mathematically guaranteed that the file was truncated mid-payload.
-                throw new CorruptedGraphBufferException(
-                    "Unexpected end of file. Required " + requiredBytes + " bytes but only " +
-                    buffer.remaining() + " were available. The .dgb file is truncated."
-                );
+        byte get() {
+            return buffer.get();
+        }
+
+        int getInt() {
+            return buffer.getInt();
+        }
+
+        long getLong() {
+            return buffer.getLong();
+        }
+
+        double getDouble() {
+            return buffer.getDouble();
+        }
+
+        byte[] readChunkedBytes(int len, String context) throws IOException {
+            byte[] data = new byte[len];
+            int offset = 0;
+            while (offset < len) {
+                int remainingInBuffer = buffer.remaining();
+                if (remainingInBuffer == 0) {
+                    compactAndRefill();
+                    remainingInBuffer = buffer.remaining();
+                    if (remainingInBuffer == 0) {
+                        throw new CorruptedGraphBufferException("Unexpected end of file while reading " + context);
+                    }
+                }
+                int bytesToRead = Math.min(len - offset, remainingInBuffer);
+                buffer.get(data, offset, bytesToRead);
+                offset += bytesToRead;
+            }
+            return data;
+        }
+
+        private void compactAndRefill() throws IOException {
+            buffer.compact();
+            fillFromChannel();
+            buffer.flip();
+        }
+
+        private void fillFromChannel() throws IOException {
+            long unreadInChannel = payloadLimit - channelBytesRead;
+            if (unreadInChannel <= 0) {
+                return;
+            }
+            int originalLimit = buffer.limit();
+            int maxToRead = (int) Math.min(buffer.remaining(), unreadInChannel);
+            buffer.limit(buffer.position() + maxToRead);
+            try {
+                while (buffer.hasRemaining()) {
+                    int n = channel.read(buffer);
+                    if (n == -1) {
+                        break;
+                    }
+                    channelBytesRead += n;
+                }
+            } finally {
+                buffer.limit(originalLimit);
             }
         }
-    }
-
-    private static void fillBuffer(FileChannel channel, ByteBuffer buffer) throws IOException {
-        while (buffer.hasRemaining() && channel.read(buffer) != -1) {
-            // read until buffer is full or EOF
-        }
-        buffer.flip();
-    }
-
-    /**
-     * Preserves unread bytes across read boundaries by compacting them to the beginning of the buffer,
-     * then refilling the remaining capacity from the file channel.
-     */
-    private static void compactAndRefill(FileChannel channel, ByteBuffer buffer) throws IOException {
-        buffer.compact();
-        while (buffer.hasRemaining() && channel.read(buffer) != -1) {
-             // read until buffer is full or EOF
-        }
-        buffer.flip();
     }
 }

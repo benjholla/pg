@@ -39,8 +39,8 @@ public class SecurityLimitTest {
             header.flip();
             channel.write(header);
 
-            ByteBuffer footer = ByteBuffer.allocate(DirectGraphBufferWriter.MAGIC_FOOTER.length);
-            footer.put(DirectGraphBufferWriter.MAGIC_FOOTER);
+            ByteBuffer footer = ByteBuffer.allocate(DirectGraphBufferWriter.magicFooter().length);
+            footer.put(DirectGraphBufferWriter.magicFooter());
             footer.flip();
             channel.write(footer);
         }
@@ -70,8 +70,8 @@ public class SecurityLimitTest {
             header.flip();
             channel.write(header);
 
-            ByteBuffer footer = ByteBuffer.allocate(DirectGraphBufferWriter.MAGIC_FOOTER.length);
-            footer.put(DirectGraphBufferWriter.MAGIC_FOOTER);
+            ByteBuffer footer = ByteBuffer.allocate(DirectGraphBufferWriter.magicFooter().length);
+            footer.put(DirectGraphBufferWriter.magicFooter());
             footer.flip();
             channel.write(footer);
         }
@@ -102,8 +102,8 @@ public class SecurityLimitTest {
             header.flip();
             channel.write(header);
 
-            ByteBuffer footer = ByteBuffer.allocate(DirectGraphBufferWriter.MAGIC_FOOTER.length);
-            footer.put(DirectGraphBufferWriter.MAGIC_FOOTER);
+            ByteBuffer footer = ByteBuffer.allocate(DirectGraphBufferWriter.magicFooter().length);
+            footer.put(DirectGraphBufferWriter.magicFooter());
             footer.flip();
             channel.write(footer);
         }
@@ -134,8 +134,8 @@ public class SecurityLimitTest {
             header.flip();
             channel.write(header);
 
-            ByteBuffer footer = ByteBuffer.allocate(DirectGraphBufferWriter.MAGIC_FOOTER.length);
-            footer.put(DirectGraphBufferWriter.MAGIC_FOOTER);
+            ByteBuffer footer = ByteBuffer.allocate(DirectGraphBufferWriter.magicFooter().length);
+            footer.put(DirectGraphBufferWriter.magicFooter());
             footer.flip();
             channel.write(footer);
         }
@@ -166,8 +166,8 @@ public class SecurityLimitTest {
             header.flip();
             channel.write(header);
 
-            ByteBuffer footer = ByteBuffer.allocate(DirectGraphBufferWriter.MAGIC_FOOTER.length);
-            footer.put(DirectGraphBufferWriter.MAGIC_FOOTER);
+            ByteBuffer footer = ByteBuffer.allocate(DirectGraphBufferWriter.magicFooter().length);
+            footer.put(DirectGraphBufferWriter.magicFooter());
             footer.flip();
             channel.write(footer);
         }
@@ -207,8 +207,8 @@ public class SecurityLimitTest {
             buffer.flip();
             channel.write(buffer);
 
-            ByteBuffer footer = ByteBuffer.allocate(DirectGraphBufferWriter.MAGIC_FOOTER.length);
-            footer.put(DirectGraphBufferWriter.MAGIC_FOOTER);
+            ByteBuffer footer = ByteBuffer.allocate(DirectGraphBufferWriter.magicFooter().length);
+            footer.put(DirectGraphBufferWriter.magicFooter());
             footer.flip();
             channel.write(footer);
         }
@@ -248,8 +248,8 @@ public class SecurityLimitTest {
             buffer.flip();
             channel.write(buffer);
 
-            ByteBuffer footer = ByteBuffer.allocate(DirectGraphBufferWriter.MAGIC_FOOTER.length);
-            footer.put(DirectGraphBufferWriter.MAGIC_FOOTER);
+            ByteBuffer footer = ByteBuffer.allocate(DirectGraphBufferWriter.magicFooter().length);
+            footer.put(DirectGraphBufferWriter.magicFooter());
             footer.flip();
             channel.write(footer);
         }
@@ -291,8 +291,8 @@ public class SecurityLimitTest {
             buffer.flip();
             channel.write(buffer);
 
-            ByteBuffer footer = ByteBuffer.allocate(DirectGraphBufferWriter.MAGIC_FOOTER.length);
-            footer.put(DirectGraphBufferWriter.MAGIC_FOOTER);
+            ByteBuffer footer = ByteBuffer.allocate(DirectGraphBufferWriter.magicFooter().length);
+            footer.put(DirectGraphBufferWriter.magicFooter());
             footer.flip();
             channel.write(footer);
         }

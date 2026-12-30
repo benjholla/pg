@@ -4,6 +4,7 @@ import dev.chpg.pg.api.AttributeMap;
 import dev.chpg.pg.api.Edge;
 import dev.chpg.pg.api.Node;
 import dev.chpg.pg.api.TagSet;
+import dev.chpg.pg.multiverse.ephemeral.ShadowEdge;
 
 import java.util.Objects;
 
@@ -17,13 +18,12 @@ public final class UniverseEdge implements Edge, UniverseView {
     private final int id;
 
     /**
-     * Package-private constructor.
-     * Only the Universe (or Universe Sets) should instantiate these transient wrappers.
+     * Constructs a flyweight wrapper for a persistent Universe edge.
      *
      * @param universe the Universe instance to wrap
      * @param id       the strictly positive Universe edge ID
      */
-   public UniverseEdge(Universe universe, int id) {
+    public UniverseEdge(Universe universe, int id) {
         this.universe = Objects.requireNonNull(universe, "Universe cannot be null");
 
         if (id <= 0) {
@@ -76,12 +76,13 @@ public final class UniverseEdge implements Edge, UniverseView {
         if (this == o) {
             return true;
         }
-        if (!(o instanceof UniverseEdge)) {
-            return false;
+        if (o instanceof UniverseEdge that) {
+            return this.id == that.id;
         }
-
-        UniverseEdge that = (UniverseEdge) o;
-        return this.id == that.id;
+        if (o instanceof ShadowEdge shadow) {
+            return this.id == shadow.id();
+        }
+        return false;
     }
 
     @Override
@@ -90,7 +91,7 @@ public final class UniverseEdge implements Edge, UniverseView {
     }
 
     // =========================================================================
-    // 4. PHASE 5 STUBS (Columnar Properties)
+    // 4. COLUMNAR PROPERTY PROXIES
     // =========================================================================
 
     @Override
@@ -105,6 +106,9 @@ public final class UniverseEdge implements Edge, UniverseView {
 
     @Override
     public String toString() {
+        if (!this.universe.hasEdge(this.id)) {
+            return "UniverseEdge [id=" + this.id + ", attributes=" + this.attributes().toString() + ", tags=" + this.tags().toString() + "]";
+        }
         return "UniverseEdge [from=" + from() + ", to=" + to() + ", attributes=" + this.attributes().toString() + ", tags=" + this.tags().toString() + "]";
     }
 }

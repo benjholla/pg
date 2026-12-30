@@ -1,14 +1,16 @@
 # pg-io
 
-The `pg-io` module handles binary serialization and deserialization of property graphs. It depends strictly on the core `pg-api` module and remains completely agnostic to concrete implementations (like `pg-global` and `pg-multiverse`).
+The `pg-io` module handles binary serialization and deserialization of property graphs. It depends strictly on `pg-api` and works transparently across any `Graph` implementation (`pg-global`, `pg-multiverse`, or custom backends).
 
-## DirectGraphBuffer (.dgb)
+## DirectGraphBuffer (`.dgb`)
 
-The primary format supported is the **DirectGraphBuffer** (`.dgb`). It is a blistering fast, bare-metal binary serialization format designed for mechanical sympathy and minimum overhead.
+`pg-io` implements the **DirectGraphBuffer** (`.dgb`) binary format via `DirectGraphBufferWriter` and `DirectGraphBufferReader`. External Java 8 systems can also produce `.dgb` files directly using the standalone `pg-exporter` module (`DgbExporter`).
 
 ### File Format Specification
 
-Below is a detailed specification of the exact byte layout of the `.dgb` file format, allowing external tools to read/write `.dgb` files independently.
+* **Byte Order:** Big-Endian (standard `java.nio.ByteBuffer` / `java.io.DataOutputStream` network byte order).
+* **String Encoding:** Strict UTF-8 (malformed byte sequences are rejected on read).
+* **Minimum Valid File Size:** 22 bytes (`12`-byte header + `4`-byte dictionary count + `6`-byte footer for an empty graph).
 
 ```mermaid
 classDiagram
@@ -104,28 +106,26 @@ classDiagram
     AttributeEntry *-- Payload
 ```
 
-### Architectural Constraints and Principles
+### Limits, Sentinels & Validation
 
-1. **Interface Driven**: The serializer (`DirectGraphBufferWriter`) and deserializer (`DirectGraphBufferReader`) strictly interact with standard `Graph`, `Node`, and `Edge` interfaces.
-2. **Zero `java.io` Overhead**: We bypass traditional `DataOutputStream` and `DataInputStream`. We leverage `java.nio.channels.FileChannel` and `ByteBuffer` for bulk memory reads/writes.
-3. **The Two-Pass Guarantee**: Nodes and Edges are never interleaved. The format writes all nodes as a contiguous block, followed by all edges as a contiguous block.
+Both writer (`DirectGraphBufferWriter` / `DgbExporter`) and reader (`DirectGraphBufferReader`) enforce strict bounds and integrity checks:
 
-### Magic Bytes and Validation
+* **Magic Header:** `0x44 0x47 0x42 0x01` (`"DGB"` + format version `1`).
+* **Magic Footer:** `0x45 0x4F 0x46 0x44 0x47 0x42` (`"EOFDGB"`).
+* **Reserved Node ID Sentinel:** `Integer.MIN_VALUE` (`-2147483648`) is reserved internally by `IntIntMap` and rejected on both write and read. Both positive and negative signed 32-bit node IDs (except `Integer.MIN_VALUE`) are supported and must be unique within the file.
+* **String Ceiling:** Each dictionary UTF-8 string is capped at **1 MiB** (`1,048,576` bytes).
+* **Byte Array Ceiling:** Each `ByteArray` attribute value is capped at **16 MiB** (`16,777,216` bytes).
+* **Boolean Encoding:** Boolean payloads must be strictly `0` (`false`) or `1` (`true`); any other byte throws `CorruptedGraphBufferException`.
+* **Buffer Size Floor:** Custom buffer sizes passed to `read`/`write` must be at least `12` bytes (default: `8 MiB`). Values larger than the configured buffer are streamed in chunks.
+* **Payload Framing & DoS Defense:**
+  * On **read**, the reader jumps to `channel.size() - 6` to verify the magic footer, then strictly caps payload reading at `payloadLimit = channel.size() - 6` so footer bytes can never leak into payload parsing.
+  * Before allocating `IntIntMap` or arrays, the reader verifies that declared header counts (`totalNodes`, `totalEdges`), dictionary counts, tag/attribute counts, and byte lengths cannot exceed the remaining physical payload bytes.
+  * After reading all nodes and edges, any unconsumed trailing bytes before the magic footer are rejected with `CorruptedGraphBufferException`.
+* **Non-Destructive Write Pre-Validation:** On **write**, inputs, node IDs, and dictionary/byte-array limits are validated before calling `channel.truncate(0)` so invalid writes do not destroy existing files.
 
-File integrity is fiercely protected to prevent catastrophic memory allocation errors:
-* **Magic Header**: The first 4 bytes of a valid file are `0x44 0x47 0x42 0x01` (DGB + Version 1).
-* **Magic Footer**: The last 6 bytes are `0x45 0x4F 0x46 0x44 0x47 0x42` (EOFDGB).
+### Implementation Notes
 
-On read, `pg-io` instantly jumps to the end of the file (`channel.size() - 6`) to validate the magic footer. If invalid or truncated, it immediately throws a `CorruptedGraphBufferException`. It then rewinds to `channel.position(0)` to take absolute ownership of the file for the read sequence. On write, we aggressively call `channel.truncate(0)` and `channel.position(0)` to take ownership and prevent appending corruption.
-
-### Mechanical Sympathy and Optimization
-
-#### The 8MB Buffer Chunking
-By default, the I/O system uses an 8MB buffer chunk size. This hits the "sweet spot" for modern systems: it is large enough to keep the JVM entirely out of the operating system's way, allowing the Linux kernel read-ahead prefetcher to run flawlessly, but small enough to remain inside the L3 CPU cache. The boundaries are handled gracefully using `ByteBuffer.compact()`.
-
-#### Mathematical Stride Handoffs
-The `ByteBuffer` logic is split into separate state machine methods: `readNodes()` and `readEdges()`. Nodes require a 4-byte stride (1 integer). Edges require a 12-byte stride (3 integers: edgeId, sourceId, targetId). Because we read in 8MB chunks, the buffer is perfectly handed off untouched between methods to ensure there is no partial data loss or branching complexity during the transition.
-
-#### The IntIntMap
-Because target graphs manage their own internal IDs, the file IDs must be translated back into the target's coordinate system dynamically during deserialization.
-Instead of pulling in a massive 3rd-party primitive library, we implement a highly specialized open-addressed primitive map (`IntIntMap`). Because the exact number of nodes is known from the magic header, the arrays are pre-sized (2x the node count for a 0.5 load factor). It uses contiguous flat primitive arrays to ensure O(1) L1-cached linear probing during the edge reconstruction phase, with zero dynamic resizing overhead.
+* **Interface-Driven:** `DirectGraphBufferWriter` and `DirectGraphBufferReader` interact strictly with `pg-api` interfaces (`Graph`, `Node`, `Edge`, `NodeFactory`, `EdgeFactory`).
+* **Two-Pass Contiguous Layout:** All nodes are written and read before all edges, ensuring every edge endpoint can be resolved in O(1) during pass 2.
+* **Buffered `FileChannel` I/O:** Uses an 8 MiB `ByteBuffer` by default with `ByteBuffer.compact()` and chunked reads/writes for large strings and byte arrays.
+* **`IntIntMap` ID Translation:** Because target graph factories assign their own IDs on load, `DirectGraphBufferReader` maps file node IDs to freshly created target node IDs using an open-addressed primitive `IntIntMap` pre-sized to a power of two at `<= 0.5` load factor, avoiding boxed `HashMap<Integer, Integer>` allocations.

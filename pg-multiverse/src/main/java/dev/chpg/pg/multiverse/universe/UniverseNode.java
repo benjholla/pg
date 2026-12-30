@@ -3,6 +3,7 @@ package dev.chpg.pg.multiverse.universe;
 import dev.chpg.pg.api.AttributeMap;
 import dev.chpg.pg.api.Node;
 import dev.chpg.pg.api.TagSet;
+import dev.chpg.pg.multiverse.ephemeral.ShadowNode;
 import java.util.Objects;
 
 /**
@@ -15,8 +16,7 @@ public final class UniverseNode implements Node, UniverseView {
     private final int id;
 
     /**
-     * Package-private or public constructor depending on your module boundaries.
-     * Only the Universe (or Universe Sets) should instantiate these transient wrappers.
+     * Constructs a flyweight wrapper for a persistent Universe node.
      *
      * @param universe the backing universe
      * @param id the primitive ID
@@ -58,14 +58,14 @@ public final class UniverseNode implements Node, UniverseView {
             return true;
         }
 
-        // 2. Strict type check (rejects EphemeralNodes and GlobalNodes instantly)
-        if (!(o instanceof UniverseNode)) {
-            return false;
+        // 2. Strict type check (accepts UniverseNode and its ShadowNode wrapper for symmetry)
+        if (o instanceof UniverseNode that) {
+            return this.id == that.id;
         }
-
-        // 3. Primitive identity check
-        UniverseNode that = (UniverseNode) o;
-        return this.id == that.id;
+        if (o instanceof ShadowNode shadow) {
+            return this.id == shadow.id();
+        }
+        return false;
 
         // Note: We do not check this.universe == that.universe in equals().
         // Cross-universe contamination is protected at the traversal/query boundaries,
@@ -79,7 +79,7 @@ public final class UniverseNode implements Node, UniverseView {
     }
 
     // =========================================================================
-    // 3. PHASE 5 STUBS (Columnar Properties)
+    // 3. COLUMNAR PROPERTY PROXIES
     // =========================================================================
 
     @Override

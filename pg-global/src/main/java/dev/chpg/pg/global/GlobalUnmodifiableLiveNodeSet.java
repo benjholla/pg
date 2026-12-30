@@ -62,6 +62,11 @@ public class GlobalUnmodifiableLiveNodeSet implements NodeSet {
     }
 
     @Override
+    public NodeSet materialize() {
+        return toImmutable();
+    }
+
+    @Override
     public Optional<Node> one() {
         if (nodes.isEmpty()) { return Optional.empty(); }
         return Optional.of(nodes.values().iterator().next());
@@ -70,16 +75,16 @@ public class GlobalUnmodifiableLiveNodeSet implements NodeSet {
     @Override
     public NodeSet intersect(Collection<? extends Node> other) {
         java.util.Objects.requireNonNull(other, "other cannot be null");
-        GlobalNodeSet result = new GlobalNodeSet();
-        if (other.isEmpty()) {
-            return result.size() == 1 ? new GlobalImmutableSingletonNodeSet((GlobalNode) result.iterator().next()) : result.asSealed();
+        if (other.isEmpty() || nodes.isEmpty()) {
+            return NodeSet.empty();
         }
+        GlobalNodeSet result = new GlobalNodeSet();
         for (GlobalNode node : nodes.values()) {
             if (other.contains(node)) {
                 result.add(node);
             }
         }
-        return result.size() == 1 ? new GlobalImmutableSingletonNodeSet((GlobalNode) result.iterator().next()) : result.asSealed();
+        return result.isEmpty() ? NodeSet.empty() : (result.size() == 1 ? new GlobalImmutableSingletonNodeSet((GlobalNode) result.iterator().next()) : result.asSealed());
     }
 
     @Override
@@ -91,19 +96,20 @@ public class GlobalUnmodifiableLiveNodeSet implements NodeSet {
                 result.add(node);
             }
         }
-        return result.size() == 1 ? new GlobalImmutableSingletonNodeSet((GlobalNode) result.iterator().next()) : result.asSealed();
+        return result.isEmpty() ? NodeSet.empty() : (result.size() == 1 ? new GlobalImmutableSingletonNodeSet((GlobalNode) result.iterator().next()) : result.asSealed());
     }
 
     @Override
     public NodeSet union(Collection<? extends Node> other) {
         java.util.Objects.requireNonNull(other, "other cannot be null");
-        GlobalNodeSet result = new GlobalNodeSet(); result.addAll(nodes.values());
+        GlobalNodeSet result = new GlobalNodeSet();
+        result.addAll(nodes.values());
         for (Node n : other) {
             if (n instanceof GlobalNode) {
                 result.add(n);
             }
         }
-        return result.size() == 1 ? new GlobalImmutableSingletonNodeSet((GlobalNode) result.iterator().next()) : result.asSealed();
+        return result.isEmpty() ? NodeSet.empty() : (result.size() == 1 ? new GlobalImmutableSingletonNodeSet((GlobalNode) result.iterator().next()) : result.asSealed());
     }
 
     @Override
@@ -216,10 +222,9 @@ public boolean isMaterialized() {
         nodes.values().forEach(action);
     }
 
-    @SuppressWarnings("unchecked")
     @Override
     public Spliterator<Node> spliterator() {
-        return (Spliterator<Node>) (Spliterator<?>) nodes.values().spliterator();
+        return java.util.Spliterators.spliterator(nodes.values(), Spliterator.DISTINCT | Spliterator.NONNULL);
     }
 
     @Override
@@ -232,16 +237,14 @@ public boolean isMaterialized() {
         throw new UnsupportedOperationException();
     }
 
-    @SuppressWarnings("unchecked")
     @Override
     public Stream<Node> stream() {
-        return (Stream<Node>) (Stream<?>) nodes.values().stream();
+        return java.util.stream.StreamSupport.stream(spliterator(), false);
     }
 
-    @SuppressWarnings("unchecked")
     @Override
     public Stream<Node> parallelStream() {
-        return (Stream<Node>) (Stream<?>) nodes.values().parallelStream();
+        return java.util.stream.StreamSupport.stream(spliterator(), true);
     }
 
     @Override

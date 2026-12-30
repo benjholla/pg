@@ -19,25 +19,28 @@ public final class GlobalEdge implements Edge {
     private final int id;
     private final TagSet tags;
     private final AttributeMap attributes;
-    private Node from;
-    private Node to;
+    private final GlobalNode from;
+    private final GlobalNode to;
 
     /**
      * Constructs a new {@code GlobalEdge} from the specified source node to the target node.
      *
      * @param from the source node
      * @param to   the target node
-     * @throws IllegalArgumentException if either endpoint is null
+     * @throws IllegalArgumentException if either endpoint is null or not a {@link GlobalNode}
      */
     public GlobalEdge(Node from, Node to) {
         if (from == null || to == null) {
             throw new IllegalArgumentException("Edge endpoints cannot be null.");
         }
+        if (!(from instanceof GlobalNode gnFrom) || !(to instanceof GlobalNode gnTo)) {
+            throw new IllegalArgumentException("Edge endpoints must be GlobalNode instances.");
+        }
         this.id = GlobalIdGenerator.INSTANCE.createEdgeId();
         this.tags = new GlobalTagSet();
         this.attributes = new GlobalAttributeMap();
-        this.from = from;
-        this.to = to;
+        this.from = gnFrom;
+        this.to = gnTo;
     }
 
     @Override

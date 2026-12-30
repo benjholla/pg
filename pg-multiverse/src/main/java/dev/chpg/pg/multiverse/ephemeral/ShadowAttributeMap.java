@@ -5,8 +5,11 @@ import dev.chpg.pg.api.AttributeValue;
 import dev.chpg.pg.multiverse.universe.UniverseNode;
 import dev.chpg.pg.multiverse.universe.UniverseEdge;
 import java.util.AbstractMap;
+import java.util.AbstractSet;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -16,7 +19,10 @@ public class ShadowAttributeMap extends AbstractMap<String, AttributeValue> impl
 
     @Override
     public void clear() {
-        AttributeMap.super.clear();
+        getPendingAttributes().clear();
+        for (String key : backingAttributes.keySet()) {
+            getOrComputeRemovedAttributes().add(key);
+        }
     }
 
     @Override
@@ -44,7 +50,45 @@ public class ShadowAttributeMap extends AbstractMap<String, AttributeValue> impl
 
     @Override
     public AttributeValue putIfAbsent(String key, AttributeValue value) {
+        Objects.requireNonNull(key, "Attribute key cannot be null");
+        Objects.requireNonNull(value, "Attribute value cannot be null");
         return AttributeMap.super.putIfAbsent(key, value);
+    }
+
+    @Override
+    public void putAll(Map<? extends String, ? extends AttributeValue> m) {
+        Objects.requireNonNull(m, "Attribute map cannot be null");
+        for (Entry<? extends String, ? extends AttributeValue> entry : m.entrySet()) {
+            Objects.requireNonNull(entry.getKey(), "Attribute key cannot be null");
+            Objects.requireNonNull(entry.getValue(), "Attribute value cannot be null");
+        }
+        for (Entry<? extends String, ? extends AttributeValue> entry : m.entrySet()) {
+            put(entry.getKey(), entry.getValue());
+        }
+    }
+
+    @Override
+    public boolean replace(String key, AttributeValue oldValue, AttributeValue newValue) {
+        Objects.requireNonNull(key, "Attribute key cannot be null");
+        Objects.requireNonNull(oldValue, "Old attribute value cannot be null");
+        Objects.requireNonNull(newValue, "New attribute value cannot be null");
+        AttributeValue current = get(key);
+        if (!Objects.equals(current, oldValue)) {
+            return false;
+        }
+        put(key, newValue);
+        return true;
+    }
+
+    @Override
+    public AttributeValue replace(String key, AttributeValue value) {
+        Objects.requireNonNull(key, "Attribute key cannot be null");
+        Objects.requireNonNull(value, "Attribute value cannot be null");
+        AttributeValue current = get(key);
+        if (current != null) {
+            put(key, value);
+        }
+        return current;
     }
 
     private final EphemeralGraph transaction;
@@ -58,8 +102,8 @@ public class ShadowAttributeMap extends AbstractMap<String, AttributeValue> impl
      * @param backingNode the backing universe node
      */
     public ShadowAttributeMap(EphemeralGraph transaction, UniverseNode backingNode) {
-        this.transaction = transaction;
-        this.backingAttributes = backingNode.attributes();
+        this.transaction = Objects.requireNonNull(transaction, "Transaction cannot be null");
+        this.backingAttributes = Objects.requireNonNull(backingNode, "Backing node cannot be null").attributes();
         this.id = backingNode.id();
         this.isNode = true;
     }
@@ -70,8 +114,8 @@ public class ShadowAttributeMap extends AbstractMap<String, AttributeValue> impl
      * @param backingEdge the backing universe edge
      */
     public ShadowAttributeMap(EphemeralGraph transaction, UniverseEdge backingEdge) {
-        this.transaction = transaction;
-        this.backingAttributes = backingEdge.attributes();
+        this.transaction = Objects.requireNonNull(transaction, "Transaction cannot be null");
+        this.backingAttributes = Objects.requireNonNull(backingEdge, "Backing edge cannot be null").attributes();
         this.id = backingEdge.id();
         this.isNode = false;
     }
@@ -92,8 +136,11 @@ public class ShadowAttributeMap extends AbstractMap<String, AttributeValue> impl
 
     @Override
     public AttributeValue put(String key, AttributeValue value) {
+        Objects.requireNonNull(key, "Attribute key cannot be null");
+        Objects.requireNonNull(value, "Attribute value cannot be null");
+
         // Clear any tombstone for this key
-        getRemovedAttributes().remove(key);
+        boolean wasTombstoned = getRemovedAttributes().remove(key);
 
         // Buffer the overwrite/addition
         AttributeValue previousPending = getOrComputePendingAttributes().put(key, value);
@@ -102,7 +149,7 @@ public class ShadowAttributeMap extends AbstractMap<String, AttributeValue> impl
         if (previousPending != null) {
             return previousPending;
         }
-        return backingAttributes.get(key);
+        return wasTombstoned ? null : backingAttributes.get(key);
     }
 
     @Override
@@ -128,6 +175,9 @@ public class ShadowAttributeMap extends AbstractMap<String, AttributeValue> impl
         if (!(key instanceof String strKey)) {
             return null;
         }
+        if (getRemovedAttributes().contains(strKey)) {
+            return null;
+        }
         AttributeValue pendingVal = getPendingAttributes().remove(strKey);
         AttributeValue universeVal = backingAttributes.get(strKey);
 
@@ -151,26 +201,97 @@ public class ShadowAttributeMap extends AbstractMap<String, AttributeValue> impl
                backingAttributes.containsKey(strKey);
     }
 
-    @Override
-    public Set<Map.Entry<String, AttributeValue>> entrySet() {
-        // To support standard iteration, we compute the composite state.
-        // Because attributes are rarely iterated sequentially compared to topology,
-        // a local HashMap allocation here is an acceptable cost.
+    private Map<String, AttributeValue> buildComposite() {
         Map<String, AttributeValue> composite = new HashMap<>();
-
-        // Load Universe baseline
         for (Map.Entry<String, AttributeValue> entry : backingAttributes.entrySet()) {
             composite.put(entry.getKey(), entry.getValue());
         }
-
-        // Apply Tombstones
         for (String tombstone : getRemovedAttributes()) {
             composite.remove(tombstone);
         }
-
-        // Apply Pending Writes
         composite.putAll(getPendingAttributes());
+        return composite;
+    }
 
-        return java.util.Collections.unmodifiableMap(composite).entrySet();
+    @Override
+    public Set<Map.Entry<String, AttributeValue>> entrySet() {
+        return new AbstractSet<Map.Entry<String, AttributeValue>>() {
+            @Override
+            public int size() {
+                return buildComposite().size();
+            }
+
+            @Override
+            public boolean contains(Object o) {
+                if (!(o instanceof Map.Entry<?, ?> entry)) {
+                    return false;
+                }
+                if (!(entry.getKey() instanceof String key)) {
+                    return false;
+                }
+                AttributeValue val = ShadowAttributeMap.this.get(key);
+                return val != null && val.equals(entry.getValue());
+            }
+
+            @Override
+            public boolean remove(Object o) {
+                if (!(o instanceof Map.Entry<?, ?> entry)) {
+                    return false;
+                }
+                if (!(entry.getKey() instanceof String key)) {
+                    return false;
+                }
+                AttributeValue val = ShadowAttributeMap.this.get(key);
+                if (val != null && val.equals(entry.getValue())) {
+                    ShadowAttributeMap.this.remove(key);
+                    return true;
+                }
+                return false;
+            }
+
+            @Override
+            public void clear() {
+                ShadowAttributeMap.this.clear();
+            }
+
+            @Override
+            public Iterator<Map.Entry<String, AttributeValue>> iterator() {
+                Iterator<Map.Entry<String, AttributeValue>> delegate = buildComposite().entrySet().iterator();
+                return new Iterator<Map.Entry<String, AttributeValue>>() {
+                    private String lastKey = null;
+
+                    @Override
+                    public boolean hasNext() {
+                        return delegate.hasNext();
+                    }
+
+                    @Override
+                    public Map.Entry<String, AttributeValue> next() {
+                        Map.Entry<String, AttributeValue> e = delegate.next();
+                        final String k = e.getKey();
+                        lastKey = k;
+                        return new AbstractMap.SimpleEntry<>(k, e.getValue()) {
+                            @Override
+                            public AttributeValue setValue(AttributeValue value) {
+                                Objects.requireNonNull(value, "Attribute value cannot be null");
+                                AttributeValue old = ShadowAttributeMap.this.put(k, value);
+                                super.setValue(value);
+                                return old;
+                            }
+                        };
+                    }
+
+                    @Override
+                    public void remove() {
+                        if (lastKey == null) {
+                            throw new IllegalStateException("next() has not been called, or remove() has already been called.");
+                        }
+                        delegate.remove();
+                        ShadowAttributeMap.this.remove(lastKey);
+                        lastKey = null;
+                    }
+                };
+            }
+        };
     }
 }
