@@ -1,27 +1,28 @@
 package dev.chpg.pg.multiverse.universe;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import dev.chpg.pg.api.AttributeValue;
 import dev.chpg.pg.api.Edge;
 import dev.chpg.pg.api.Graph;
 import dev.chpg.pg.api.Node;
-import dev.chpg.pg.api.AttributeValue;
 import dev.chpg.pg.multiverse.ephemeral.EphemeralFactory;
 import dev.chpg.pg.multiverse.ephemeral.EphemeralGraph;
 import dev.chpg.pg.multiverse.ephemeral.EphemeralNodeSet;
 
 /**
- * Validates invariant identity properties related to set differences on graphs.
+ * Validates invariant identity properties related to set differences on UniverseGraph.
  */
 public class DifferenceIdentityInvariantTest {
     private Universe universe;
-
-    private Graph gA, gB, gC;
-
+    private Graph gA;
+    private Graph gB;
+    private Graph gC;
 
     @BeforeEach
     public void setUp() {
@@ -44,21 +45,71 @@ public class DifferenceIdentityInvariantTest {
         Edge cd = factory.createEdge(c, d);
         cd.attributes().put("id", new AttributeValue.IntegerValue(34));
 
-        Graph ephA = factory.createGraph(new EphemeralNodeSet(a, b, c));
-        ephA.addEdge(ab);
-        ephA.addEdge(bc);
+        // Promote a single combined graph so gA, gB, and gC share real Universe IDs
+        // instead of creating disjoint or strictly nested graphs via repeated promotions.
+        Graph ephAll = factory.createGraph(new EphemeralNodeSet(a, b, c, d));
+        ephAll.addEdge(ab);
+        ephAll.addEdge(bc);
+        ephAll.addEdge(cd);
 
-        Graph ephB = factory.createGraph(new EphemeralNodeSet(b, c, d));
-        ephB.addEdge(bc);
-        ephB.addEdge(cd);
+        Graph all = universe.promote((EphemeralGraph) ephAll);
+        Graph empty = all.difference(all);
 
-        Graph ephC = factory.createGraph(new EphemeralNodeSet(a, d));
+        Node uA = findNodeById(all, 1);
+        Node uB = findNodeById(all, 2);
+        Node uC = findNodeById(all, 3);
+        Node uD = findNodeById(all, 4);
+        Edge uAB = findEdgeById(all, 12);
+        Edge uBC = findEdgeById(all, 23);
+        Edge uCD = findEdgeById(all, 34);
 
-        gA = universe.promote((EphemeralGraph) ephA);
-        gB = universe.promote((EphemeralGraph) ephB);
-        gC = universe.promote((EphemeralGraph) ephC);
+        assertNotNull(uA);
+        assertNotNull(uB);
+        assertNotNull(uC);
+        assertNotNull(uD);
+        assertNotNull(uAB);
+        assertNotNull(uBC);
+        assertNotNull(uCD);
+
+        // gA = {a, b, c} with {ab, bc}
+        gA = empty.union(uA).union(uB).union(uC).union(uAB).union(uBC);
+        // gB = {b, c, d} with {bc, cd}
+        gB = empty.union(uB).union(uC).union(uD).union(uBC).union(uCD);
+        // gC = {a, d} with {}
+        gC = empty.union(uA).union(uD);
+
+        // Guard against vacuous identity tests: verify partial overlap and non-empty differences
+        assertEquals(3, gA.nodes().size());
+        assertEquals(2, gA.edges().size());
+        assertEquals(3, gB.nodes().size());
+        assertEquals(2, gB.edges().size());
+        assertEquals(2, gC.nodes().size());
+        assertEquals(0, gC.edges().size());
+        assertEquals(2, gA.intersection(gB).nodes().size(), "gA and gB must partially overlap");
+        assertEquals(1, gA.intersection(gB).edges().size(), "gA and gB must share edge bc");
+        assertEquals(1, gA.difference(gB).nodes().size(), "gA \\ gB must be non-empty");
+        assertEquals(1, gA.differenceEdges(gB).edges().size(), "gA \\_e gB must retain edge ab");
     }
 
+    private Node findNodeById(Graph graph, int markerId) {
+        AttributeValue target = new AttributeValue.IntegerValue(markerId);
+        for (Node n : graph.nodes()) {
+            if (target.equals(n.attributes().get("id"))) {
+                return n;
+            }
+        }
+        return null;
+    }
+
+    private Edge findEdgeById(Graph graph, int markerId) {
+        AttributeValue target = new AttributeValue.IntegerValue(markerId);
+        for (Edge e : graph.edges()) {
+            if (target.equals(e.attributes().get("id"))) {
+                return e;
+            }
+        }
+        return null;
+    }
 
     private void assertGraphsEqual(Graph expected, Graph actual) {
         assertEquals(expected.nodes().size(), actual.nodes().size(), "Node count mismatch");
@@ -76,6 +127,7 @@ public class DifferenceIdentityInvariantTest {
         Graph aIntB = gA.intersection(gB);
         Graph aMinusAIntB = gA.difference(aIntB);
 
+        assertEquals(1, aMinusB.nodes().size());
         assertGraphsEqual(aMinusB, aMinusAIntB);
     }
 
@@ -86,6 +138,8 @@ public class DifferenceIdentityInvariantTest {
         Graph aIntB = gA.intersection(gB);
         Graph aMinusEdgesAIntB = gA.differenceEdges(aIntB);
 
+        assertEquals(3, aMinusEdgesB.nodes().size());
+        assertEquals(1, aMinusEdgesB.edges().size());
         assertGraphsEqual(aMinusEdgesB, aMinusEdgesAIntB);
     }
 
@@ -110,6 +164,7 @@ public class DifferenceIdentityInvariantTest {
         Graph bUnionC = gB.union(gC);
         Graph aMinusEdgesBUnionC = gA.differenceEdges(bUnionC);
 
+        assertEquals(1, aMinusEdgesBMinusEdgesC.edges().size());
         assertGraphsEqual(aMinusEdgesBMinusEdgesC, aMinusEdgesBUnionC);
     }
 

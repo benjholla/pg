@@ -1,28 +1,30 @@
 package dev.chpg.pg.multiverse.universe;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import dev.chpg.pg.api.AttributeValue;
 import dev.chpg.pg.api.Edge;
 import dev.chpg.pg.api.Graph;
 import dev.chpg.pg.api.Node;
-import dev.chpg.pg.api.AttributeValue;
 import dev.chpg.pg.multiverse.ephemeral.EphemeralFactory;
 import dev.chpg.pg.multiverse.ephemeral.EphemeralGraph;
 import dev.chpg.pg.multiverse.ephemeral.EphemeralNodeSet;
 
 /**
- * Validates properties related to differenceEdges operations on graphs.
+ * Validates properties related to differenceEdges operations on UniverseGraph.
  */
 public class DifferenceEdgesPropertiesInvariantTest {
     private Universe universe;
-
-    private Graph gA, gB, gC;
-
-
+    private Graph gA;
+    private Graph gB;
+    private Edge uAB;
+    private Edge uBC;
 
     @BeforeEach
     public void setUp() {
@@ -46,37 +48,35 @@ public class DifferenceEdgesPropertiesInvariantTest {
         ephA.addEdge(bc);
 
         gA = universe.promote((EphemeralGraph) ephA);
-
         Graph empty = gA.difference(gA);
 
-        Node uA = null, uB = null, uC = null;
-        for (Node n : gA.nodes()) {
-            if (n.attributes().get("id").equals(new AttributeValue.IntegerValue(1))) {
-                uA = n;
-            }
-            if (n.attributes().get("id").equals(new AttributeValue.IntegerValue(2))) {
-                uB = n;
-            }
-            if (n.attributes().get("id").equals(new AttributeValue.IntegerValue(3))) {
-                uC = n;
-            }
-        }
-
-        Edge uAB = null, uBC = null;
-        for (Edge e : gA.edges()) {
-            if (e.attributes().get("id").equals(new AttributeValue.IntegerValue(12))) {
-                uAB = e;
-            }
-            if (e.attributes().get("id").equals(new AttributeValue.IntegerValue(23))) {
-                uBC = e;
-            }
-        }
+        Node uA = findNodeById(gA, 1);
+        Node uB = findNodeById(gA, 2);
+        uAB = findEdgeById(gA, 12);
+        uBC = findEdgeById(gA, 23);
 
         gB = empty.union(uA).union(uB).union(uAB);
-        gC = empty.union(uB).union(uC).union(uBC);
     }
 
+    private Node findNodeById(Graph graph, int markerId) {
+        AttributeValue target = new AttributeValue.IntegerValue(markerId);
+        for (Node n : graph.nodes()) {
+            if (target.equals(n.attributes().get("id"))) {
+                return n;
+            }
+        }
+        return null;
+    }
 
+    private Edge findEdgeById(Graph graph, int markerId) {
+        AttributeValue target = new AttributeValue.IntegerValue(markerId);
+        for (Edge e : graph.edges()) {
+            if (target.equals(e.attributes().get("id"))) {
+                return e;
+            }
+        }
+        return null;
+    }
 
     private void assertGraphsEqual(Graph expected, Graph actual) {
         assertEquals(expected.nodes().size(), actual.nodes().size(), "Node count mismatch");
@@ -92,7 +92,8 @@ public class DifferenceEdgesPropertiesInvariantTest {
         // ∅ \_e A = ∅
         Graph empty = gA.difference(gA);
         Graph diff = empty.differenceEdges(gA);
-        assertTrue(diff.nodes().isEmpty());
+        assertTrue(diff.nodes().isEmpty(), "Empty graph minus edges should have no nodes");
+        assertTrue(diff.edges().isEmpty(), "Empty graph minus edges should have no edges");
     }
 
     @Test
@@ -105,7 +106,7 @@ public class DifferenceEdgesPropertiesInvariantTest {
 
     @Test
     public void testDifferenceEdgesSelf() {
-        // A \_e A = Nodes(A)  (All edges removed, all nodes remain)
+        // A \_e A = Nodes(A) (All edges removed, all nodes remain)
         Graph diff = gA.differenceEdges(gA);
         assertEquals(gA.nodes().size(), diff.nodes().size(), "differenceEdges should not remove nodes");
         assertTrue(diff.nodes().containsAll(gA.nodes()), "differenceEdges should retain all nodes");
@@ -115,8 +116,6 @@ public class DifferenceEdgesPropertiesInvariantTest {
     @Test
     public void testDifferenceEdgesDisjoint() {
         // A \_e B = A (if A and B have no edges in common)
-
-
         EphemeralFactory factory = new EphemeralGraph(universe).factory();
         Node d = factory.createNode();
         d.attributes().put("id", new AttributeValue.IntegerValue(4));
@@ -128,27 +127,17 @@ public class DifferenceEdgesPropertiesInvariantTest {
         Graph gDisjointEph = factory.createGraph(new EphemeralNodeSet(d, e));
         gDisjointEph.addEdge(de);
 
-        Graph promotedDisjoint = universe.promote((EphemeralGraph) gDisjointEph);
-
-        Node uD = null, uE = null;
-        for (Node n : promotedDisjoint.nodes()) {
-            if (new AttributeValue.IntegerValue(4).equals(n.attributes().get("id"))) {
-                uD = n;
-            }
-            if (new AttributeValue.IntegerValue(5).equals(n.attributes().get("id"))) {
-                uE = n;
-            }
-        }
-        Edge uDE = null;
-        for (Edge edge : promotedDisjoint.edges()) {
-            if (new AttributeValue.IntegerValue(45).equals(edge.attributes().get("id"))) {
-                uDE = edge;
-            }
-        }
+        Graph promoted = universe.promote((EphemeralGraph) gDisjointEph);
+        Node uD = findNodeById(promoted, 4);
+        Node uE = findNodeById(promoted, 5);
+        Edge uDE = findEdgeById(promoted, 45);
+        assertNotNull(uD);
+        assertNotNull(uE);
+        assertNotNull(uDE);
 
         Graph gDisjoint = gA.difference(gA).union(uD).union(uE).union(uDE);
-
-
+        assertTrue(gA.intersection(gDisjoint).nodes().isEmpty(), "Graphs should be disjoint");
+        assertTrue(gA.intersection(gDisjoint).edges().isEmpty(), "Graphs should have no shared edges");
 
         Graph diff = gA.differenceEdges(gDisjoint);
         assertGraphsEqual(gA, diff);
@@ -159,17 +148,9 @@ public class DifferenceEdgesPropertiesInvariantTest {
         // A \_e B should strictly remove the edges present in B
         Graph diff = gA.differenceEdges(gB);
         assertEquals(gA.nodes().size(), diff.nodes().size(), "differenceEdges should not remove nodes");
-
-
-
+        assertTrue(diff.nodes().containsAll(gA.nodes()), "differenceEdges should retain all nodes");
         assertEquals(1, diff.edges().size(), "One edge should remain");
-        boolean containsBc = false;
-        for (Edge e : diff.edges()) {
-            if (e.attributes().get("id").equals(new AttributeValue.IntegerValue(23))) {
-                containsBc = true;
-                break;
-            }
-        }
-        assertTrue(containsBc, "The remaining edge should be the one not in B (bc)");
+        assertFalse(diff.edges().contains(uAB), "Edge ab from B should be removed");
+        assertTrue(diff.edges().contains(uBC), "The remaining edge should be bc");
     }
 }
